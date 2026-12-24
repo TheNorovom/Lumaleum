@@ -104,15 +104,7 @@ class BrowserEngine:
                 "Playwright is not installed. Run: pip install playwright && playwright install webkit"
             )
         self._playwright = sync_playwright().start()
-        self._browser = self._playwright.webkit.launch(
-            headless=True,
-            args=[
-                "--no-sandbox",
-                "--disable-dev-shm-usage",
-                "--disable-gpu",
-                "--single-process",
-            ],
-        )
+        self._browser = self._playwright.webkit.launch(headless=True)
         self._initialized = True
 
     def _create_context(self):

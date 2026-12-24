@@ -88,7 +88,7 @@ namespace Lumaleum
             {
                 return "https://" + input;
             }
-            return "https://duckduckgo.com/?q=" + Uri.EscapeDataString(input);
+            return "https://ya.ru/search/?text=" + Uri.EscapeDataString(input);
         }
 
         private async Task RenderAsync(string url)

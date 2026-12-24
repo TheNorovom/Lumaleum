@@ -139,7 +139,7 @@ playwright install webkit
 
 ```bash
 export LUMALEUM_TOKEN='длинный-случайный-токен'
-python3 server.py --host 0.0.0.0 --port 8080
+python3 server.py --host 0.0.0.0 --port 8081
 ```
 
 Если токен не задан, он автоматически генерируется и сохраняется

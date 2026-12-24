@@ -17,6 +17,7 @@
         <ColumnDefinition Width="Auto" />
         <ColumnDefinition Width="Auto" />
         <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="Auto" />
       </Grid.ColumnDefinitions>
       <Button x:Name="BackButton"
               Width="40" Height="40" Padding="0"
@@ -41,21 +42,29 @@
                PlaceholderText="Адрес или поиск"
                Height="40"
                VerticalAlignment="Center"
-               KeyDown="OnAddressKeyDown" />
-      <Button x:Name="TabsButton"
+               KeyDown="OnAddressKeyDown"
+               KeyUp="OnAddressKeyUp" />
+      <Button x:Name="GoButton"
               Grid.Column="4"
+              Width="40" Height="40" Padding="0"
+              Click="OnGoClick"
+              Background="#FF0078D7">
+        <SymbolIcon Symbol="Forward" />
+      </Button>
+      <Button x:Name="TabsButton"
+              Grid.Column="5"
               Width="40" Height="40" Padding="0"
               Click="OnTabsClick">
         <SymbolIcon Symbol="List" />
       </Button>
       <Button x:Name="BookmarkButton"
-              Grid.Column="5"
+              Grid.Column="6"
               Width="40" Height="40" Padding="0"
               Click="OnBookmarkClick">
         <SymbolIcon Symbol="Favorite" />
       </Button>
       <Button x:Name="SettingsButton"
-              Grid.Column="6"
+              Grid.Column="7"
               Width="40" Height="40" Padding="0"
               Click="OnSettingsClick">
         <SymbolIcon Symbol="Setting" />
@@ -64,6 +73,7 @@
 
     <Frame x:Name="ContentFrame"
            Grid.Row="1"
-           Margin="0" />
+           Margin="0"
+           NavigationCacheMode="Required" />
   </Grid>
 </Page>

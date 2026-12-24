@@ -73,11 +73,30 @@ namespace Lumaleum
             if (e.Key == Windows.System.VirtualKey.Enter)
             {
                 e.Handled = true;
-                var browserPage = ContentFrame.Content as BrowserPage;
-                if (browserPage != null)
-                {
-                    await browserPage.NavigateAsync(AddressBar.Text.Trim());
-                }
+                await NavigateFromAddressBarAsync();
+            }
+        }
+
+        private async void OnAddressKeyUp(object sender, KeyRoutedEventArgs e)
+        {
+            if (e.Key == Windows.System.VirtualKey.Enter)
+            {
+                e.Handled = true;
+                await NavigateFromAddressBarAsync();
+            }
+        }
+
+        private async void OnGoClick(object sender, RoutedEventArgs e)
+        {
+            await NavigateFromAddressBarAsync();
+        }
+
+        private async System.Threading.Tasks.Task NavigateFromAddressBarAsync()
+        {
+            var browserPage = ContentFrame.Content as BrowserPage;
+            if (browserPage != null)
+            {
+                await browserPage.NavigateAsync(AddressBar.Text.Trim());
             }
         }
 

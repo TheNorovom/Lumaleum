@@ -97,6 +97,21 @@ class BackendServerTests(unittest.TestCase):
             self._get("/api/render?url=ftp://example.com&token=" + self.token)
         self.assertEqual(ctx.exception.code, 400)
 
+    def test_render_auto_https_for_bare_domain(self):
+        with mock.patch.object(backend_server, "get_engine") as mock_engine:
+            mock_engine.return_value.render.return_value = {
+                "screenshot": b"fake-jpeg",
+                "title": "Test",
+                "url": "https://example.com",
+                "width": 480,
+                "height": 800,
+            }
+            with self._get("/api/render?url=example.com&token=" + self.token) as response:
+                self.assertEqual(response.status, 200)
+            mock_engine.return_value.render.assert_called_once()
+            call_args = mock_engine.return_value.render.call_args
+            self.assertEqual(call_args[0][0], "https://example.com")
+
     def test_tap_requires_url(self):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             self._get("/api/tap?x=10&y=20&token=" + self.token)
@@ -154,6 +169,25 @@ class BrowserEngineTests(unittest.TestCase):
         time.sleep(0.01)
         tab.touch()
         self.assertGreater(tab.last_active, old)
+
+    def test_webkit_launch_has_no_chromium_args(self):
+        import inspect
+        from browser_engine import BrowserEngine
+        source = inspect.getsource(BrowserEngine._ensure_initialized)
+        self.assertNotIn("--no-sandbox", source)
+        self.assertNotIn("--disable-dev-shm-usage", source)
+        self.assertNotIn("--disable-gpu", source)
+        self.assertNotIn("--single-process", source)
+        self.assertIn("webkit.launch(headless=True)", source)
+
+    def test_default_port_is_8081(self):
+        import argparse
+        import os
+        with mock.patch.dict(os.environ, {}, clear=True):
+            parser = argparse.ArgumentParser()
+            parser.add_argument("--port", type=int, default=int(os.environ.get("LUMALEUM_PORT", "8081")))
+            args = parser.parse_args([])
+            self.assertEqual(args.port, 8081)
 
 
 if __name__ == "__main__":

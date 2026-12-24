@@ -5,7 +5,7 @@ Delegates rendering to browser_engine (headless WebKit via Playwright).
 
 Authentication: X-Api-Token header or ?token= query parameter.
 Environment / CLI:
-    LUMALEUM_HOST (default 0.0.0.0), LUMALEUM_PORT (default 8080),
+    LUMALEUM_HOST (default 0.0.0.0), LUMALEUM_PORT (default 8081),
     LUMALEUM_TOKEN (optional — auto-generated if not provided).
 """
 
@@ -113,8 +113,14 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "missing url"})
             return
         if not url.startswith(("http://", "https://")):
-            self._send_json(400, {"error": "invalid url"})
-            return
+            if "://" in url:
+                self._send_json(400, {"error": "invalid url scheme"})
+                return
+            if "." in url and " " not in url:
+                url = "https://" + url
+            else:
+                self._send_json(400, {"error": "invalid url"})
+                return
         engine = get_engine()
         result = engine.render(url, quality)
         import base64
@@ -203,7 +209,7 @@ def resolve_token(cli_token, env_token=None):
 def main():
     parser = argparse.ArgumentParser(description="Lumaleum cloud browser backend")
     parser.add_argument("--host", default=os.environ.get("LUMALEUM_HOST", "0.0.0.0"))
-    parser.add_argument("--port", type=int, default=int(os.environ.get("LUMALEUM_PORT", "8080")))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("LUMALEUM_PORT", "8081")))
     parser.add_argument("--token", default=os.environ.get("LUMALEUM_TOKEN", ""))
     args = parser.parse_args()
     token, source = resolve_token(args.token)

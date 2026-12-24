@@ -13,7 +13,7 @@ namespace Lumaleum.Models
         public ServerSettings()
         {
             Host = "192.168.0.107";
-            Port = 8080;
+            Port = 8081;
             Token = string.Empty;
             Quality = 70;
             LowDataMode = false;
