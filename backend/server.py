@@ -1,0 +1,227 @@
+"""Lumaleum backend — HTTP API for the cloud browser client.
+
+Standard library HTTP server with token authentication.
+Delegates rendering to browser_engine (headless WebKit via Playwright).
+
+Authentication: X-Api-Token header or ?token= query parameter.
+Environment / CLI:
+    LUMALEUM_HOST (default 0.0.0.0), LUMALEUM_PORT (default 8080),
+    LUMALEUM_TOKEN (optional — auto-generated if not provided).
+"""
+
+import argparse
+import hmac
+import json
+import os
+import secrets
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from browser_engine import BrowserError, get_engine
+
+TOKEN_PATH = Path.home() / ".config" / "lumaleum" / "token.txt"
+
+
+class BackendServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address, token):
+        super().__init__(address, RequestHandler)
+        self.token = token
+
+
+class RequestHandler(BaseHTTPRequestHandler):
+    server_version = "LumaleumBackend/1.0"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send_json(self, status, payload):
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_binary(self, status, data, content_type, extra_headers=None):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        for name, value in (extra_headers or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _authorized(self, query):
+        token = self.headers.get("X-Api-Token") or query.get("token", [""])[0]
+        return hmac.compare_digest(token, self.server.token)
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        query = parse_qs(parsed.query)
+
+        if parsed.path == "/api/health":
+            self._send_json(200, {"ok": True, "service": "lumaleum-backend"})
+            return
+
+        if not self._authorized(query):
+            self._send_json(401, {"error": "invalid token"})
+            return
+
+        try:
+            if parsed.path == "/api/status":
+                self._send_json(200, {"ok": True, "service": "lumaleum-backend", "version": "1.0.0"})
+            elif parsed.path == "/api/render":
+                self._handle_render(query)
+            elif parsed.path == "/api/tap":
+                self._handle_tap(query)
+            elif parsed.path == "/api/scroll":
+                self._handle_scroll(query)
+            elif parsed.path == "/api/proxy":
+                self._handle_proxy(query)
+            else:
+                self._send_json(404, {"error": "not found"})
+        except BrowserError as exc:
+            self._send_json(502, {"error": str(exc)})
+        except (ValueError, KeyError) as exc:
+            self._send_json(400, {"error": str(exc)})
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        query = parse_qs(parsed.query)
+
+        if not self._authorized(query):
+            self._send_json(401, {"error": "invalid token"})
+            return
+
+        try:
+            if parsed.path == "/api/type":
+                self._handle_type(query)
+            else:
+                self._send_json(404, {"error": "not found"})
+        except BrowserError as exc:
+            self._send_json(502, {"error": str(exc)})
+        except (ValueError, KeyError) as exc:
+            self._send_json(400, {"error": str(exc)})
+
+    def _handle_render(self, query):
+        url = query.get("url", [""])[0]
+        quality = int(query.get("quality", ["70"])[0])
+        if not url:
+            self._send_json(400, {"error": "missing url"})
+            return
+        if not url.startswith(("http://", "https://")):
+            self._send_json(400, {"error": "invalid url"})
+            return
+        engine = get_engine()
+        result = engine.render(url, quality)
+        import base64
+        title_b64 = base64.b64encode(result["title"].encode("utf-8")).decode("ascii")
+        self._send_binary(
+            200,
+            result["screenshot"],
+            "image/jpeg",
+            {"X-Page-Title": title_b64, "X-Page-Url": result["url"]},
+        )
+
+    def _handle_tap(self, query):
+        url = query.get("url", [""])[0]
+        x = int(query.get("x", ["0"])[0])
+        y = int(query.get("y", ["0"])[0])
+        if not url:
+            self._send_json(400, {"error": "missing url"})
+            return
+        engine = get_engine()
+        result = engine.tap(url, x, y)
+        self._send_json(200, result)
+
+    def _handle_type(self, query):
+        url = query.get("url", [""])[0]
+        field = query.get("field", [""])[0]
+        if not url or not field:
+            self._send_json(400, {"error": "missing url or field"})
+            return
+        length = int(self.headers.get("Content-Length", "0"))
+        text = self.rfile.read(length).decode("utf-8") if length > 0 else ""
+        engine = get_engine()
+        result = engine.type_text(url, field, text)
+        self._send_json(200, result)
+
+    def _handle_scroll(self, query):
+        url = query.get("url", [""])[0]
+        dy = int(query.get("dy", ["0"])[0])
+        if not url:
+            self._send_json(400, {"error": "missing url"})
+            return
+        engine = get_engine()
+        result = engine.scroll(url, dy)
+        self._send_binary(200, result["screenshot"], "image/jpeg")
+
+    def _handle_proxy(self, query):
+        import urllib.request
+        url = query.get("url", [""])[0]
+        if not url.startswith(("http://", "https://")):
+            self._send_json(400, {"error": "invalid url"})
+            return
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            upstream = urllib.request.urlopen(req, timeout=60)
+            data = upstream.read()
+            content_type = upstream.headers.get("Content-Type", "application/octet-stream")
+            file_name = url.split("/")[-1] or "download.bin"
+            self._send_binary(200, data, content_type, {
+                "Content-Disposition": f'attachment; filename="{file_name}"',
+            })
+        except Exception as exc:
+            self._send_json(502, {"error": str(exc)})
+
+
+def resolve_token(cli_token, env_token=None):
+    """Resolve token from CLI, environment, token file or generate a new one."""
+    if cli_token:
+        return cli_token, "cli"
+    if env_token is None:
+        env_token = os.environ.get("LUMALEUM_TOKEN", "")
+    if env_token:
+        return env_token, "env"
+    if TOKEN_PATH.exists():
+        token = TOKEN_PATH.read_text(encoding="utf-8").strip()
+        if token:
+            return token, "file"
+    token = secrets.token_hex(32)
+    TOKEN_PATH.parent.mkdir(parents=True, exist_ok=True)
+    TOKEN_PATH.write_text(token, encoding="utf-8")
+    try:
+        TOKEN_PATH.chmod(0o600)
+    except OSError:
+        pass
+    return token, "generated"
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Lumaleum cloud browser backend")
+    parser.add_argument("--host", default=os.environ.get("LUMALEUM_HOST", "0.0.0.0"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("LUMALEUM_PORT", "8080")))
+    parser.add_argument("--token", default=os.environ.get("LUMALEUM_TOKEN", ""))
+    args = parser.parse_args()
+    token, source = resolve_token(args.token)
+    if source in ("file", "generated"):
+        print("Token file: {0}".format(TOKEN_PATH))
+        print("Token: {0}".format(token))
+    elif source == "env":
+        print("Using token from LUMALEUM_TOKEN")
+    server = BackendServer((args.host, args.port), token)
+    print("Listening on http://{0}:{1}".format(args.host, args.port))
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        get_engine().close_all()
+
+
+if __name__ == "__main__":
+    main()

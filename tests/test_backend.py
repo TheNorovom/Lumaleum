@@ -1,0 +1,160 @@
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.request
+import urllib.error
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend"))
+
+import server as backend_server
+from server import BackendServer
+
+
+class TokenTests(unittest.TestCase):
+    def test_generates_and_reuses_token_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config" / "token.txt"
+            with mock.patch.object(backend_server, "TOKEN_PATH", path):
+                token, source = backend_server.resolve_token("", "")
+                self.assertEqual(source, "generated")
+                self.assertEqual(len(token), 64)
+                self.assertTrue(path.exists())
+                again, second_source = backend_server.resolve_token("", "")
+                self.assertEqual(second_source, "file")
+                self.assertEqual(again, token)
+
+    def test_cli_and_env_take_precedence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "token.txt"
+            with mock.patch.object(backend_server, "TOKEN_PATH", path):
+                self.assertEqual(
+                    backend_server.resolve_token("cli-token", ""),
+                    ("cli-token", "cli"),
+                )
+                self.assertEqual(
+                    backend_server.resolve_token("", "env-token"),
+                    ("env-token", "env"),
+                )
+                self.assertFalse(path.exists())
+
+
+class BackendServerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.token = "secret-token"
+        cls.backend = BackendServer(("127.0.0.1", 0), cls.token)
+        cls.backend_thread = threading.Thread(target=cls.backend.serve_forever, daemon=True)
+        cls.backend_thread.start()
+        cls.base = "http://127.0.0.1:{0}".format(cls.backend.server_address[1])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.backend.shutdown()
+        cls.backend.server_close()
+
+    def _get(self, path, token=None, headers=None):
+        request = urllib.request.Request(self.base + path)
+        if token is not None:
+            request.add_header("X-Api-Token", token)
+        for name, value in (headers or {}).items():
+            request.add_header(name, value)
+        return urllib.request.urlopen(request, timeout=10)
+
+    def test_health_is_open(self):
+        with self._get("/api/health") as response:
+            self.assertEqual(response.status, 200)
+            payload = json.loads(response.read().decode())
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["service"], "lumaleum-backend")
+
+    def test_status_requires_valid_token(self):
+        with self._get("/api/status", token=self.token) as response:
+            self.assertEqual(response.status, 200)
+            payload = json.loads(response.read().decode())
+            self.assertEqual(payload["service"], "lumaleum-backend")
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get("/api/status", token="wrong")
+        self.assertEqual(ctx.exception.code, 401)
+
+    def test_unauthorized_access_rejected(self):
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get("/api/render?url=https://example.com")
+        self.assertEqual(ctx.exception.code, 401)
+
+    def test_render_requires_url(self):
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get("/api/render?token=" + self.token)
+        self.assertEqual(ctx.exception.code, 400)
+
+    def test_render_rejects_invalid_url_scheme(self):
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get("/api/render?url=ftp://example.com&token=" + self.token)
+        self.assertEqual(ctx.exception.code, 400)
+
+    def test_tap_requires_url(self):
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get("/api/tap?x=10&y=20&token=" + self.token)
+        self.assertEqual(ctx.exception.code, 400)
+
+    def test_scroll_requires_url(self):
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get("/api/scroll?dy=100&token=" + self.token)
+        self.assertEqual(ctx.exception.code, 400)
+
+    def test_proxy_rejects_invalid_url(self):
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get("/api/proxy?url=notaurl&token=" + self.token)
+        self.assertEqual(ctx.exception.code, 400)
+
+    def test_unknown_endpoint_returns_404(self):
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._get("/api/unknown?token=" + self.token)
+        self.assertEqual(ctx.exception.code, 404)
+
+
+class BrowserEngineTests(unittest.TestCase):
+    def test_blocked_domains_contains_ad_domains(self):
+        from browser_engine import BLOCKED_DOMAINS
+        self.assertIn("doubleclick.net", BLOCKED_DOMAINS)
+        self.assertIn("googlesyndication.com", BLOCKED_DOMAINS)
+        self.assertIn("googleadservices.com", BLOCKED_DOMAINS)
+
+    def test_viewport_matches_lumia(self):
+        from browser_engine import VIEWPORT_WIDTH, VIEWPORT_HEIGHT
+        self.assertEqual(VIEWPORT_WIDTH, 480)
+        self.assertEqual(VIEWPORT_HEIGHT, 800)
+
+    def test_tab_ttl_is_5_minutes(self):
+        from browser_engine import PAGE_TTL
+        self.assertEqual(PAGE_TTL, 300)
+
+    def test_max_tabs_is_5(self):
+        from browser_engine import MAX_TABS
+        self.assertEqual(MAX_TABS, 5)
+
+    def test_tab_expiry(self):
+        from browser_engine import Tab
+        import time
+        tab = Tab("test", "https://example.com", None)
+        self.assertFalse(tab.is_expired())
+        tab.last_active = time.time() - 400
+        self.assertTrue(tab.is_expired())
+
+    def test_tab_touch_updates_last_active(self):
+        from browser_engine import Tab
+        import time
+        tab = Tab("test", "https://example.com", None)
+        old = tab.last_active
+        time.sleep(0.01)
+        tab.touch()
+        self.assertGreater(tab.last_active, old)
+
+
+if __name__ == "__main__":
+    unittest.main()

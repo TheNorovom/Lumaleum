@@ -1,0 +1,70 @@
+<Page x:Class="Lumaleum.TabsPage"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      Background="#FF121212">
+  <Grid Margin="24">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+
+    <Grid Margin="0,0,0,16">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="*" />
+      </Grid.ColumnDefinitions>
+      <Button Content="Назад"
+              Click="OnBackClick"
+              MinHeight="40"
+              MinWidth="120" />
+      <TextBlock Text="Вкладки"
+                 Grid.Column="1"
+                 FontSize="28"
+                 Foreground="White"
+                 VerticalAlignment="Center"
+                 Margin="12,0,0,0" />
+    </Grid>
+
+    <ListView x:Name="TabsList"
+              Grid.Row="1"
+              IsItemClickEnabled="True"
+              ItemClick="OnTabClick">
+      <ListView.ItemTemplate>
+        <DataTemplate>
+          <Grid Margin="0,4" Background="#FF1A1A1A" Padding="8">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+              <TextBlock Text="{Binding Title}"
+                         Foreground="White"
+                         FontSize="15"
+                         FontWeight="SemiBold"
+                         TextTrimming="CharacterEllipsis" />
+              <TextBlock Text="{Binding Url}"
+                         Foreground="#FF888888"
+                         FontSize="12"
+                         TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+            <Button Grid.Column="1"
+                    Content="✕"
+                    Width="36"
+                    Height="36"
+                    Padding="0"
+                    Tag="{Binding}"
+                    Click="OnCloseTabClick" />
+          </Grid>
+        </DataTemplate>
+      </ListView.ItemTemplate>
+    </ListView>
+
+    <Button Grid.Row="2"
+            Content="+ Новая вкладка"
+            Click="OnNewTabClick"
+            MinHeight="44"
+            Margin="0,12,0,0"
+            HorizontalAlignment="Stretch" />
+  </Grid>
+</Page>
