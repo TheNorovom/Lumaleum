@@ -118,14 +118,7 @@ namespace Lumaleum.Services
                 var bytes = await response.Content.ReadAsByteArrayAsync();
                 var fileName = response.Content.Headers.ContentDisposition?.FileName?.Trim('"')
                     ?? "download.bin";
-                var folder = Windows.Storage.KnownFolders.RemovableDevice;
-                try
-                {
-                    folder = Windows.Storage.KnownFolders.Downloads;
-                }
-                catch
-                {
-                }
+                var folder = Windows.Storage.ApplicationData.Current.LocalFolder;
                 var file = await folder.CreateFileAsync(fileName, Windows.Storage.CreationCollisionOption.GenerateUniqueName);
                 using (var stream = await file.OpenStreamForWriteAsync())
                 {
