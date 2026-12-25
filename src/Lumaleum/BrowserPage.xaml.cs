@@ -91,6 +91,19 @@ namespace Lumaleum
             return "https://ya.ru/search/?text=" + Uri.EscapeDataString(input);
         }
 
+        private static string DescribeError(Exception ex)
+        {
+            var apiException = ex as BrowserApiException;
+            if (apiException != null)
+            {
+                return "HTTP " + (int)apiException.StatusCode + " " + apiException.StatusCode
+                    + (string.IsNullOrWhiteSpace(apiException.ResponseBody)
+                        ? string.Empty
+                        : ": " + apiException.ResponseBody);
+            }
+            return ex.Message;
+        }
+
         private async Task RenderAsync(string url)
         {
             if (_isNavigating)
@@ -133,7 +146,7 @@ namespace Lumaleum
             }
             catch (Exception ex)
             {
-                LoadingText.Text = "Ошибка: " + ex.Message;
+                LoadingText.Text = "Ошибка: " + DescribeError(ex);
                 LoadingText.Visibility = Visibility.Visible;
             }
             finally
@@ -191,7 +204,7 @@ namespace Lumaleum
             }
             catch (Exception ex)
             {
-                StatusText.Text = "Ошибка: " + ex.Message;
+                StatusText.Text = "Ошибка: " + DescribeError(ex);
                 StatusText.Visibility = Visibility.Visible;
             }
         }
@@ -226,7 +239,7 @@ namespace Lumaleum
             }
             catch (Exception ex)
             {
-                StatusText.Text = "Ошибка: " + ex.Message;
+                StatusText.Text = "Ошибка: " + DescribeError(ex);
                 StatusText.Visibility = Visibility.Visible;
             }
         }

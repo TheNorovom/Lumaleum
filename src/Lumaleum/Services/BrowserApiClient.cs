@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -31,6 +32,20 @@ namespace Lumaleum.Services
         public string FileName { get; set; }
     }
 
+    public sealed class BrowserApiException : Exception
+    {
+        public BrowserApiException(HttpStatusCode statusCode, string responseBody)
+            : base("HTTP " + (int)statusCode + " " + statusCode
+                + (string.IsNullOrWhiteSpace(responseBody) ? string.Empty : ": " + responseBody))
+        {
+            StatusCode = statusCode;
+            ResponseBody = responseBody ?? string.Empty;
+        }
+
+        public HttpStatusCode StatusCode { get; private set; }
+        public string ResponseBody { get; private set; }
+    }
+
     public sealed class BrowserApiClient
     {
         private readonly ServerSettings _settings;
@@ -42,18 +57,30 @@ namespace Lumaleum.Services
             _transport = new AppNetworkTransport();
         }
 
-        private string TokenQuery
+        private string BuildUrl(string pathAndQuery)
         {
-            get { return "?token=" + Uri.EscapeDataString(_settings.Token ?? string.Empty); }
+            var separator = pathAndQuery.Contains("?") ? "&" : "?";
+            return _settings.BaseAddress + pathAndQuery + separator + "token="
+                + Uri.EscapeDataString(_settings.Token ?? string.Empty);
+        }
+
+        private static async Task EnsureSuccessAsync(HttpResponseMessage response)
+        {
+            if (response.IsSuccessStatusCode)
+            {
+                return;
+            }
+            var body = response.Content == null ? string.Empty : await response.Content.ReadAsStringAsync();
+            throw new BrowserApiException(response.StatusCode, body);
         }
 
         public async Task<RenderResult> RenderAsync(string url, int quality)
         {
-            var requestUrl = _settings.BaseAddress + "/api/render?url=" + Uri.EscapeDataString(url)
-                + "&quality=" + quality + "&w=480&h=800" + TokenQuery;
+            var requestUrl = BuildUrl("/api/render?url=" + Uri.EscapeDataString(url)
+                + "&quality=" + quality + "&w=480&h=800");
             using (var response = await _transport.GetAsync(requestUrl))
             {
-                response.EnsureSuccessStatusCode();
+                await EnsureSuccessAsync(response);
                 var bytes = await response.Content.ReadAsByteArrayAsync();
                 var result = new RenderResult();
                 result.Screenshot = bytes;
@@ -74,11 +101,11 @@ namespace Lumaleum.Services
 
         public async Task<TapResult> TapAsync(string url, int x, int y)
         {
-            var requestUrl = _settings.BaseAddress + "/api/tap?url=" + Uri.EscapeDataString(url)
-                + "&x=" + x + "&y=" + y + TokenQuery;
+            var requestUrl = BuildUrl("/api/tap?url=" + Uri.EscapeDataString(url)
+                + "&x=" + x + "&y=" + y);
             using (var response = await _transport.GetAsync(requestUrl))
             {
-                response.EnsureSuccessStatusCode();
+                await EnsureSuccessAsync(response);
                 var json = await response.Content.ReadAsStringAsync();
                 return ParseTapResult(json);
             }
@@ -86,12 +113,12 @@ namespace Lumaleum.Services
 
         public async Task<TypeTextResult> TypeTextAsync(string url, string fieldName, string text)
         {
-            var requestUrl = _settings.BaseAddress + "/api/type?url=" + Uri.EscapeDataString(url)
-                + "&field=" + Uri.EscapeDataString(fieldName) + TokenQuery;
+            var requestUrl = BuildUrl("/api/type?url=" + Uri.EscapeDataString(url)
+                + "&field=" + Uri.EscapeDataString(fieldName));
             var content = new StringContent(text, Encoding.UTF8, "text/plain");
             using (var response = await _transport.PostAsync(requestUrl, content))
             {
-                response.EnsureSuccessStatusCode();
+                await EnsureSuccessAsync(response);
                 var json = await response.Content.ReadAsStringAsync();
                 return ParseTypeResult(json);
             }
@@ -99,11 +126,11 @@ namespace Lumaleum.Services
 
         public async Task<ScrollResult> ScrollAsync(string url, int deltaY)
         {
-            var requestUrl = _settings.BaseAddress + "/api/scroll?url=" + Uri.EscapeDataString(url)
-                + "&dy=" + deltaY + TokenQuery;
+            var requestUrl = BuildUrl("/api/scroll?url=" + Uri.EscapeDataString(url)
+                + "&dy=" + deltaY);
             using (var response = await _transport.GetAsync(requestUrl))
             {
-                response.EnsureSuccessStatusCode();
+                await EnsureSuccessAsync(response);
                 var bytes = await response.Content.ReadAsByteArrayAsync();
                 return new ScrollResult { Screenshot = bytes };
             }
@@ -111,10 +138,10 @@ namespace Lumaleum.Services
 
         public async Task<string> DownloadFileAsync(string fileUrl)
         {
-            var requestUrl = _settings.BaseAddress + "/api/proxy?url=" + Uri.EscapeDataString(fileUrl) + TokenQuery;
+            var requestUrl = BuildUrl("/api/proxy?url=" + Uri.EscapeDataString(fileUrl));
             using (var response = await _transport.GetAsync(requestUrl))
             {
-                response.EnsureSuccessStatusCode();
+                await EnsureSuccessAsync(response);
                 var bytes = await response.Content.ReadAsByteArrayAsync();
                 var fileName = response.Content.Headers.ContentDisposition?.FileName?.Trim('"')
                     ?? "download.bin";
@@ -146,10 +173,10 @@ namespace Lumaleum.Services
 
         public async Task<string> GetStatusAsync()
         {
-            var requestUrl = _settings.BaseAddress + "/api/status" + TokenQuery;
+            var requestUrl = BuildUrl("/api/status");
             using (var response = await _transport.GetAsync(requestUrl))
             {
-                response.EnsureSuccessStatusCode();
+                await EnsureSuccessAsync(response);
                 return await response.Content.ReadAsStringAsync();
             }
         }
