@@ -179,6 +179,17 @@ class BrowserEngineTests(unittest.TestCase):
         self.assertNotIn("--disable-gpu", source)
         self.assertNotIn("--single-process", source)
         self.assertIn("webkit.launch(headless=True)", source)
+        self.assertIn("self._browser is None or not self._browser.is_connected()", source)
+
+    def test_tap_supports_contenteditable_and_stable_field_ids(self):
+        import inspect
+        from browser_engine import BrowserEngine
+        tap_source = inspect.getsource(BrowserEngine._tap)
+        self.assertIn("contenteditable", tap_source)
+        self.assertIn("isContentEditable", tap_source)
+        self.assertIn("data-lumaleum-field", tap_source)
+        self.assertIn("action: 'input'", tap_source)
+        self.assertIn("textContent", inspect.getsource(BrowserEngine._type_text))
 
     def test_default_port_is_8081(self):
         import argparse
@@ -188,6 +199,81 @@ class BrowserEngineTests(unittest.TestCase):
             parser.add_argument("--port", type=int, default=int(os.environ.get("LUMALEUM_PORT", "8081")))
             args = parser.parse_args([])
             self.assertEqual(args.port, 8081)
+
+
+class BrowserEngineWorkerTests(unittest.TestCase):
+    def setUp(self):
+        from browser_engine import BrowserEngine
+        self.engine = BrowserEngine()
+
+    def tearDown(self):
+        self.engine.close_all()
+
+    def test_public_operations_use_one_worker_thread(self):
+        operations = []
+        worker_ids = []
+
+        def fake_execute(operation, *args):
+            operations.append(operation)
+            worker_ids.append(threading.current_thread().ident)
+            return {"ok": True}
+
+        self.engine._execute_operation = fake_execute
+        self.engine.render("https://example.com")
+        self.engine.tap("https://example.com", 10, 20)
+        self.engine.type_text("https://example.com", "q", "test")
+        self.engine.scroll("https://example.com", 100)
+        self.assertEqual(operations, ["render", "tap", "type_text", "scroll"])
+        self.assertEqual(len(set(worker_ids)), 1)
+        self.assertNotEqual(worker_ids[0], threading.current_thread().ident)
+
+    def test_calls_from_different_threads_share_worker(self):
+        worker_ids = []
+        lock = threading.Lock()
+
+        def invoke():
+            worker_id = self.engine._submit(lambda: threading.current_thread().ident)
+            with lock:
+                worker_ids.append(worker_id)
+
+        threads = [threading.Thread(target=invoke) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(len(worker_ids), 4)
+        self.assertEqual(len(set(worker_ids)), 1)
+
+
+class BrowserEngineReconnectTests(unittest.TestCase):
+    def test_target_closed_error_restarts_browser_and_retries(self):
+        from browser_engine import BrowserEngine
+
+        class TargetClosedError(Exception):
+            pass
+
+        engine = BrowserEngine()
+        calls = []
+
+        def ensure_initialized():
+            calls.append("ensure")
+
+        def restart_browser():
+            calls.append("restart")
+
+        def render(url, quality):
+            calls.append("render")
+            if calls.count("render") == 1:
+                raise TargetClosedError("closed")
+            return {"ok": True}
+
+        engine._ensure_initialized = ensure_initialized
+        engine._restart_browser = restart_browser
+        engine._render = render
+        result = engine._execute_operation("render", "https://example.com", 70)
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(calls.count("restart"), 1)
+        self.assertEqual(calls.count("render"), 2)
 
 
 if __name__ == "__main__":

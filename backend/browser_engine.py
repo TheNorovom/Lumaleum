@@ -4,21 +4,21 @@ Uses Playwright with WebKit to render pages at a mobile viewport
 (480x800, matching Lumia 640 XL) and return JPEG/WebP screenshots.
 No Chromium involved — WebKit is much lighter on memory and CPU.
 
-Tabs are managed with automatic unload of inactive ones.
+Tabs are managed with automatic unload of inactive tabs.
 Trackers and ads are blocked via request interception.
+All Playwright objects are owned by one worker thread.
 """
 
-import base64
 import hashlib
-import io
-import json
+import queue
 import threading
 import time
+from concurrent.futures import Future
 from urllib.parse import urlparse
 
 VIEWPORT_WIDTH = 480
 VIEWPORT_HEIGHT = 800
-PAGE_TTL = 300  # 5 minutes before tab is unloaded
+PAGE_TTL = 300
 MAX_TABS = 5
 
 BLOCKED_DOMAINS = {
@@ -67,6 +67,13 @@ class BrowserError(Exception):
     pass
 
 
+def _is_target_closed(error):
+    return (
+        error.__class__.__name__ == "TargetClosedError"
+        or "Playwright connection closed" in str(error)
+    )
+
+
 class Tab:
     def __init__(self, tab_id, url, page):
         self.id = tab_id
@@ -84,19 +91,72 @@ class Tab:
 
 
 class BrowserEngine:
-    """Manages headless WebKit browser instances and tabs."""
-
     def __init__(self, max_tabs=MAX_TABS):
         self._playwright = None
         self._browser = None
         self._tabs = {}
-        self._lock = threading.Lock()
         self._max_tabs = max_tabs
         self._initialized = False
+        self._queue = queue.Queue()
+        self._worker = None
+        self._worker_lock = threading.Lock()
+
+    def _ensure_worker(self):
+        with self._worker_lock:
+            if self._worker is not None and self._worker.is_alive():
+                return self._worker, self._queue
+            task_queue = queue.Queue()
+            self._queue = task_queue
+            self._worker = threading.Thread(
+                target=self._worker_main,
+                args=(task_queue,),
+                name="lumaleum-playwright",
+                daemon=True,
+            )
+            self._worker.start()
+            return self._worker, task_queue
+
+    def _worker_main(self, task_queue):
+        try:
+            while True:
+                item = task_queue.get()
+                try:
+                    if item is None:
+                        return
+                    future, callback, args = item
+                    if not future.set_running_or_notify_cancel():
+                        continue
+                    try:
+                        result = callback(*args)
+                    except Exception as exc:
+                        future.set_exception(exc)
+                    else:
+                        future.set_result(result)
+                finally:
+                    task_queue.task_done()
+        finally:
+            self._shutdown_playwright()
+
+    def _submit(self, callback, *args):
+        _, task_queue = self._ensure_worker()
+        future = Future()
+        task_queue.put((future, callback, args))
+        try:
+            return future.result()
+        except BrowserError:
+            raise
+        except Exception as exc:
+            raise BrowserError(str(exc))
 
     def _ensure_initialized(self):
-        if self._initialized:
+        try:
+            needs_restart = self._browser is None or not self._browser.is_connected()
+        except Exception:
+            needs_restart = True
+        if not needs_restart:
+            self._initialized = True
             return
+        self._shutdown_playwright()
         try:
             from playwright.sync_api import sync_playwright
         except ImportError:
@@ -106,6 +166,41 @@ class BrowserEngine:
         self._playwright = sync_playwright().start()
         self._browser = self._playwright.webkit.launch(headless=True)
         self._initialized = True
+
+    def _shutdown_playwright(self):
+        for tab in list(self._tabs.values()):
+            try:
+                tab.page.context.close()
+            except Exception:
+                pass
+        self._tabs.clear()
+        if self._browser is not None:
+            try:
+                self._browser.close()
+            except Exception:
+                pass
+        if self._playwright is not None:
+            try:
+                self._playwright.stop()
+            except Exception:
+                pass
+        self._browser = None
+        self._playwright = None
+        self._initialized = False
+
+    def _restart_browser(self):
+        self._shutdown_playwright()
+        self._ensure_initialized()
+
+    def _execute_operation(self, operation, *args):
+        try:
+            self._ensure_initialized()
+            return getattr(self, "_" + operation)(*args)
+        except Exception as exc:
+            if not _is_target_closed(exc):
+                raise
+            self._restart_browser()
+            return getattr(self, "_" + operation)(*args)
 
     def _create_context(self):
         return self._browser.new_context(
@@ -138,25 +233,20 @@ class BrowserEngine:
         page.route("**/*", route_handler)
 
     def _get_or_create_tab(self, url):
-        with self._lock:
-            self._ensure_initialized()
-            self._unload_expired()
-
-            for tab in self._tabs.values():
-                if tab.url == url and not tab.is_expired():
-                    tab.touch()
-                    return tab
-
-            if len(self._tabs) >= self._max_tabs:
-                oldest = min(self._tabs.values(), key=lambda t: t.last_active)
-                self._close_tab(oldest.id)
-
-            context = self._create_context()
-            page = context.new_page()
-            self._setup_blocking(page)
-            tab = Tab(hashlib.sha1(url.encode()).hexdigest()[:16], url, page)
-            self._tabs[tab.id] = tab
-            return tab
+        self._unload_expired()
+        for tab in self._tabs.values():
+            if tab.url == url and not tab.is_expired():
+                tab.touch()
+                return tab
+        if len(self._tabs) >= self._max_tabs:
+            oldest = min(self._tabs.values(), key=lambda t: t.last_active)
+            self._close_tab(oldest.id)
+        context = self._create_context()
+        page = context.new_page()
+        self._setup_blocking(page)
+        tab = Tab(hashlib.sha1(url.encode()).hexdigest()[:16], url, page)
+        self._tabs[tab.id] = tab
+        return tab
 
     def _close_tab(self, tab_id):
         tab = self._tabs.pop(tab_id, None)
@@ -167,135 +257,204 @@ class BrowserEngine:
                 pass
 
     def _unload_expired(self):
-        expired = [tid for tid, tab in self._tabs.items() if tab.is_expired()]
-        for tid in expired:
-            self._close_tab(tid)
+        expired = [tab_id for tab_id, tab in self._tabs.items() if tab.is_expired()]
+        for tab_id in expired:
+            self._close_tab(tab_id)
 
     def render(self, url, quality=70):
-        """Render a URL and return a screenshot as bytes."""
-        tab = self._get_or_create_tab(url)
-        try:
-            tab.page.goto(url, wait_until="domcontentloaded", timeout=30000)
-            tab.page.wait_for_timeout(1500)
-            tab.title = tab.page.title()
-            tab.touch()
-
-            screenshot = tab.page.screenshot(
-                type="jpeg",
-                quality=max(1, min(100, quality)),
-                full_page=False,
-            )
-            return {
-                "screenshot": screenshot,
-                "title": tab.title,
-                "url": tab.page.url,
-                "width": VIEWPORT_WIDTH,
-                "height": VIEWPORT_HEIGHT,
-            }
-        except Exception as exc:
-            raise BrowserError(str(exc))
+        return self._submit(self._execute_operation, "render", url, quality)
 
     def tap(self, url, x, y):
-        """Simulate a tap at coordinates and return the action result."""
-        tab = self._get_or_create_tab(url)
-        try:
-            result = tab.page.evaluate(
-                """([x, y]) => {
-                    const el = document.elementFromPoint(x, y);
-                    if (!el) return {action: 'none'};
-                    const tag = el.tagName.toLowerCase();
-                    if (tag === 'input' || tag === 'textarea') {
-                        const type = el.type || 'text';
-                        return {
-                            action: 'input',
-                            field: el.name || el.id || ('field_' + Math.random().toString(36).slice(2)),
-                            type: type,
-                            tag: tag,
-                        };
-                    }
-                    if (tag === 'a') {
-                        const href = el.href;
-                        if (href) {
-                            const lower = href.toLowerCase();
-                            if (lower.endsWith('.apk') || lower.endsWith('.appx') ||
-                                lower.endsWith('.zip') || lower.endsWith('.mp3') ||
-                                lower.endsWith('.mp4') || lower.endsWith('.pdf') ||
-                                lower.endsWith('.exe') || lower.endsWith('.rar')) {
-                                return {action: 'download', download_url: href, file_name: href.split('/').pop()};
-                            }
-                            return {action: 'navigate', url: href};
-                        }
-                    }
-                    el.click();
-                    return {action: 'clicked'};
-                }""",
-                [x, y],
-            )
-            tab.touch()
-            return result
-        except Exception as exc:
-            raise BrowserError(str(exc))
+        return self._submit(self._execute_operation, "tap", url, x, y)
 
     def type_text(self, url, field_name, text):
-        """Type text into a field and optionally submit."""
-        tab = self._get_or_create_tab(url)
-        try:
-            result = tab.page.evaluate(
-                """([fieldName, text]) => {
-                    const el = document.querySelector(`[name="${fieldName}"], #${fieldName}`);
-                    if (!el) return {action: 'error', message: 'Field not found'};
-                    el.focus();
-                    el.value = text;
-                    el.dispatchEvent(new Event('input', {bubbles: true}));
-                    el.dispatchEvent(new Event('change', {bubbles: true}));
-                    const form = el.closest('form');
-                    if (form) {
-                        const submit = form.querySelector('button[type="submit"], input[type="submit"]');
-                        if (submit) {
-                            submit.click();
-                            return {action: 'submit'};
-                        }
-                        form.submit();
-                        return {action: 'submit'};
-                    }
-                    if (el.tagName === 'INPUT' && el.type === 'search') {
-                        el.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
-                        return {action: 'submit'};
-                    }
-                    return {action: 'typed'};
-                }""",
-                [field_name, text],
-            )
-            tab.page.wait_for_timeout(500)
-            tab.title = tab.page.title()
-            tab.touch()
-            return result
-        except Exception as exc:
-            raise BrowserError(str(exc))
+        return self._submit(self._execute_operation, "type_text", url, field_name, text)
 
     def scroll(self, url, delta_y):
-        """Scroll the page and return a new screenshot."""
+        return self._submit(self._execute_operation, "scroll", url, delta_y)
+
+    def _render(self, url, quality=70):
         tab = self._get_or_create_tab(url)
-        try:
-            tab.page.evaluate(f"window.scrollBy(0, {delta_y})")
-            tab.page.wait_for_timeout(300)
-            screenshot = tab.page.screenshot(type="jpeg", quality=70)
-            tab.touch()
-            return {"screenshot": screenshot}
-        except Exception as exc:
-            raise BrowserError(str(exc))
+        tab.page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        tab.page.wait_for_timeout(1500)
+        tab.title = tab.page.title()
+        tab.touch()
+        screenshot = tab.page.screenshot(
+            type="jpeg",
+            quality=max(1, min(100, quality)),
+            full_page=False,
+        )
+        return {
+            "screenshot": screenshot,
+            "title": tab.title,
+            "url": tab.page.url,
+            "width": VIEWPORT_WIDTH,
+            "height": VIEWPORT_HEIGHT,
+        }
+
+    def _tap(self, url, x, y):
+        tab = self._get_or_create_tab(url)
+        result = tab.page.evaluate(
+            """([x, y]) => {
+                const deepElementFromPoint = (x, y) => {
+                    let el = document.elementFromPoint(x, y);
+                    while (el && el.shadowRoot &&
+                           typeof el.shadowRoot.elementFromPoint === 'function') {
+                        const inner = el.shadowRoot.elementFromPoint(x, y);
+                        if (!inner) break;
+                        el = inner;
+                    }
+                    return el;
+                };
+                const editableSelector = 'input, textarea, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]';
+                let el = deepElementFromPoint(x, y);
+                if (!el) return {action: 'none'};
+                let editable = el.closest ? el.closest(editableSelector) : null;
+                if (!editable) {
+                    let current = el;
+                    while (current) {
+                        const tag = current.tagName ? current.tagName.toLowerCase() : '';
+                        const contenteditable = current.getAttribute ?
+                            current.getAttribute('contenteditable') : null;
+                        if (tag === 'input' || tag === 'textarea' ||
+                            current.isContentEditable || contenteditable === 'true' ||
+                            contenteditable === '' || contenteditable === 'plaintext-only') {
+                            editable = current;
+                            break;
+                        }
+                        current = current.parentElement;
+                    }
+                }
+                if (editable) {
+                    const tag = editable.tagName.toLowerCase();
+                    let field = editable.getAttribute('data-lumaleum-field') ||
+                        editable.name || editable.id;
+                    if (!field) {
+                        field = 'lumaleum_' + Math.random().toString(36).slice(2);
+                    }
+                    editable.setAttribute('data-lumaleum-field', field);
+                    return {
+                        action: 'input',
+                        field: field,
+                        type: editable.type || 'text',
+                        tag: tag,
+                    };
+                }
+                let link = el.closest ? el.closest('a[href]') : null;
+                if (!link) {
+                    let current = el.parentElement;
+                    while (current) {
+                        if (current.tagName && current.tagName.toLowerCase() === 'a' && current.href) {
+                            link = current;
+                            break;
+                        }
+                        current = current.parentElement;
+                    }
+                }
+                if (link && link.href) {
+                    const href = link.href;
+                    const lower = href.toLowerCase();
+                    if (lower.endsWith('.apk') || lower.endsWith('.appx') ||
+                        lower.endsWith('.zip') || lower.endsWith('.mp3') ||
+                        lower.endsWith('.mp4') || lower.endsWith('.pdf') ||
+                        lower.endsWith('.exe') || lower.endsWith('.rar')) {
+                        return {action: 'download', download_url: href, file_name: href.split('/').pop()};
+                    }
+                    return {action: 'navigate', url: href};
+                }
+                el.click();
+                return {action: 'clicked'};
+            }""",
+            [x, y],
+        )
+        tab.touch()
+        return result
+
+    def _type_text(self, url, field_name, text):
+        tab = self._get_or_create_tab(url)
+        result = tab.page.evaluate(
+            """([fieldName, text]) => {
+                const fields = document.querySelectorAll(
+                    'input, textarea, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], [data-lumaleum-field]'
+                );
+                let el = null;
+                for (let i = 0; i < fields.length; i++) {
+                    const candidate = fields[i];
+                    if (candidate.name === fieldName || candidate.id === fieldName ||
+                        candidate.getAttribute('data-lumaleum-field') === fieldName) {
+                        el = candidate;
+                        break;
+                    }
+                }
+                if (!el) return {action: 'error', message: 'Field not found'};
+                el.focus();
+                const contenteditable = el.getAttribute('contenteditable');
+                if (el.isContentEditable || contenteditable === 'true' ||
+                    contenteditable === '' || contenteditable === 'plaintext-only') {
+                    el.textContent = text;
+                } else {
+                    el.value = text;
+                }
+                el.dispatchEvent(new Event('input', {bubbles: true}));
+                el.dispatchEvent(new Event('change', {bubbles: true}));
+                const form = el.closest('form');
+                if (form) {
+                    const submit = form.querySelector('button[type="submit"], input[type="submit"]');
+                    if (submit) {
+                        submit.click();
+                        return {action: 'submit'};
+                    }
+                    form.submit();
+                    return {action: 'submit'};
+                }
+                if (el.tagName === 'INPUT' && el.type === 'search') {
+                    el.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+                    return {action: 'submit'};
+                }
+                return {action: 'typed'};
+            }""",
+            [field_name, text],
+        )
+        tab.page.wait_for_timeout(500)
+        tab.title = tab.page.title()
+        tab.touch()
+        return result
+
+    def _scroll(self, url, delta_y):
+        tab = self._get_or_create_tab(url)
+        tab.page.evaluate("(dy) => window.scrollBy(0, dy)", delta_y)
+        tab.page.wait_for_timeout(300)
+        screenshot = tab.page.screenshot(type="jpeg", quality=70)
+        tab.touch()
+        return {"screenshot": screenshot}
 
     def close_all(self):
-        with self._lock:
-            for tid in list(self._tabs.keys()):
-                self._close_tab(tid)
-            if self._browser:
-                self._browser.close()
-                self._browser = None
-            if self._playwright:
-                self._playwright.stop()
-                self._playwright = None
-            self._initialized = False
+        with self._worker_lock:
+            worker = self._worker
+            task_queue = self._queue
+        if worker is None:
+            return
+        if threading.current_thread() is worker:
+            self._shutdown_playwright()
+            task_queue.put(None)
+            return
+        if not worker.is_alive():
+            with self._worker_lock:
+                if self._worker is worker:
+                    self._worker = None
+                    self._queue = queue.Queue()
+            return
+        future = Future()
+        try:
+            task_queue.put((future, self._shutdown_playwright, ()))
+            task_queue.put(None)
+            future.result()
+        finally:
+            worker.join(timeout=5)
+            with self._worker_lock:
+                if self._worker is worker:
+                    self._worker = None
+                    self._queue = queue.Queue()
 
 
 _engine = None
