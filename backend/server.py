@@ -123,13 +123,14 @@ class RequestHandler(BaseHTTPRequestHandler):
                 return
         engine = get_engine()
         result = engine.render(url, quality)
+        page_url = result["url"]
         import base64
         title_b64 = base64.b64encode(result["title"].encode("utf-8")).decode("ascii")
         self._send_binary(
             200,
             result["screenshot"],
             "image/jpeg",
-            {"X-Page-Title": title_b64, "X-Page-Url": result["url"]},
+            {"X-Page-Title": title_b64, "X-Page-Url": page_url},
         )
 
     def _handle_tap(self, query):

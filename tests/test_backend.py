@@ -112,6 +112,19 @@ class BackendServerTests(unittest.TestCase):
             call_args = mock_engine.return_value.render.call_args
             self.assertEqual(call_args[0][0], "https://example.com")
 
+    def test_render_header_uses_current_page_url(self):
+        current_url = "https://www.google.com/search?q=test"
+        with mock.patch.object(backend_server, "get_engine") as mock_engine:
+            mock_engine.return_value.render.return_value = {
+                "screenshot": b"fake-jpeg",
+                "title": "Results",
+                "url": current_url,
+                "width": 480,
+                "height": 800,
+            }
+            with self._get("/api/render?url=https://www.google.com/&token=" + self.token) as response:
+                self.assertEqual(response.headers.get("X-Page-Url"), current_url)
+
     def test_tap_requires_url(self):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             self._get("/api/tap?x=10&y=20&token=" + self.token)
@@ -189,7 +202,11 @@ class BrowserEngineTests(unittest.TestCase):
         self.assertIn("isContentEditable", tap_source)
         self.assertIn("data-lumaleum-field", tap_source)
         self.assertIn("action: 'input'", tap_source)
-        self.assertIn("textContent", inspect.getsource(BrowserEngine._type_text))
+        type_source = inspect.getsource(BrowserEngine._type_text)
+        self.assertIn("locator.fill", type_source)
+        self.assertIn("locator.type", type_source)
+        self.assertIn("keyboard.press", type_source)
+        self.assertIn("wait_for_load_state", type_source)
 
     def test_default_port_is_8081(self):
         import argparse
@@ -274,6 +291,132 @@ class BrowserEngineReconnectTests(unittest.TestCase):
         self.assertEqual(result, {"ok": True})
         self.assertEqual(calls.count("restart"), 1)
         self.assertEqual(calls.count("render"), 2)
+
+
+class BrowserEngineRenderTests(unittest.TestCase):
+    def setUp(self):
+        from browser_engine import BrowserEngine, Tab
+        self.engine = BrowserEngine()
+        self.page = mock.Mock()
+        self.page.url = "https://www.google.com/search?q=test"
+        self.page.title.return_value = "Results"
+        self.page.screenshot.return_value = b"jpeg"
+        self.tab = Tab("tab", "https://www.google.com/", self.page)
+        self.engine._get_or_create_tab = mock.Mock(return_value=self.tab)
+
+    def test_render_preserves_current_page_for_original_url(self):
+        result = self.engine._render("https://www.google.com/")
+        self.page.goto.assert_not_called()
+        self.assertEqual(result["url"], "https://www.google.com/search?q=test")
+
+    def test_render_gotos_empty_tab(self):
+        self.page.url = "about:blank"
+        self.engine._render("https://www.google.com/")
+        self.page.goto.assert_called_once_with(
+            "https://www.google.com/", wait_until="domcontentloaded", timeout=30000
+        )
+
+    def test_render_gotos_new_url(self):
+        self.engine._render("https://example.com/")
+        self.page.goto.assert_called_once_with(
+            "https://example.com/", wait_until="domcontentloaded", timeout=30000
+        )
+
+
+class FakeLocator:
+    def __init__(self, page):
+        self.page = page
+
+    def fill(self, text):
+        self.page.filled.append(text)
+
+    def type(self, text):
+        self.page.typed.append(text)
+
+
+class FakeKeyboard:
+    def __init__(self, page):
+        self.page = page
+
+    def press(self, key):
+        self.page.keys.append(key)
+        self.page.url = "https://www.google.com/search?q=test"
+
+
+class FakePage:
+    def __init__(self, metadata):
+        self.metadata = metadata
+        self.url = "https://www.google.com/"
+        self.filled = []
+        self.typed = []
+        self.keys = []
+        self.load_states = []
+        self.keyboard = FakeKeyboard(self)
+
+    def evaluate(self, script, args):
+        return self.metadata
+
+    def locator(self, selector):
+        return FakeLocator(self)
+
+    def wait_for_load_state(self, state, timeout):
+        self.load_states.append((state, timeout))
+
+    def wait_for_timeout(self, timeout):
+        pass
+
+    def title(self):
+        return "Results"
+
+
+class BrowserEngineTypeTests(unittest.TestCase):
+    def make_engine(self, metadata):
+        from browser_engine import BrowserEngine, Tab
+        engine = BrowserEngine()
+        page = FakePage(metadata)
+        tab = Tab("tab", "https://www.google.com/", page)
+        engine._get_or_create_tab = mock.Mock(return_value=tab)
+        return engine, page
+
+    def test_search_field_submits_and_returns_current_url(self):
+        engine, page = self.make_engine({
+            "found": True,
+            "search": True,
+            "inForm": True,
+            "contenteditable": False,
+        })
+        result = engine._type_text("https://www.google.com/", "q", "test")
+        self.assertEqual(result, {
+            "action": "submit",
+            "url": "https://www.google.com/search?q=test",
+        })
+        self.assertEqual(page.filled, ["test"])
+        self.assertEqual(page.keys, ["Enter"])
+        self.assertEqual(page.load_states, [("domcontentloaded", 10000)])
+
+    def test_plain_field_does_not_submit(self):
+        engine, page = self.make_engine({
+            "found": True,
+            "search": False,
+            "inForm": False,
+            "contenteditable": False,
+        })
+        result = engine._type_text("https://example.com/", "comment", "test")
+        self.assertEqual(result, {"action": "typed"})
+        self.assertEqual(page.keys, [])
+        self.assertEqual(page.load_states, [])
+
+    def test_contenteditable_uses_type(self):
+        engine, page = self.make_engine({
+            "found": True,
+            "search": False,
+            "inForm": False,
+            "contenteditable": True,
+        })
+        result = engine._type_text("https://example.com/", "editor", "test")
+        self.assertEqual(result, {"action": "typed"})
+        self.assertEqual(page.typed, ["test"])
+        self.assertEqual(page.filled, [])
 
 
 if __name__ == "__main__":

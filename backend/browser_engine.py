@@ -275,7 +275,9 @@ class BrowserEngine:
 
     def _render(self, url, quality=70):
         tab = self._get_or_create_tab(url)
-        tab.page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        current_url = tab.page.url
+        if not current_url or current_url == "about:blank" or url != tab.url:
+            tab.page.goto(url, wait_until="domcontentloaded", timeout=30000)
         tab.page.wait_for_timeout(1500)
         tab.title = tab.page.title()
         tab.touch()
@@ -372,8 +374,9 @@ class BrowserEngine:
 
     def _type_text(self, url, field_name, text):
         tab = self._get_or_create_tab(url)
-        result = tab.page.evaluate(
-            """([fieldName, text]) => {
+        marker = "lumaleum_active"
+        metadata = tab.page.evaluate(
+            """([fieldName, marker]) => {
                 const fields = document.querySelectorAll(
                     'input, textarea, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], [data-lumaleum-field]'
                 );
@@ -386,39 +389,48 @@ class BrowserEngine:
                         break;
                     }
                 }
-                if (!el) return {action: 'error', message: 'Field not found'};
-                el.focus();
+                if (!el) return {found: false};
+                const previous = document.querySelectorAll('[data-lumaleum-active-field]');
+                for (let i = 0; i < previous.length; i++) {
+                    previous[i].removeAttribute('data-lumaleum-active-field');
+                }
+                el.setAttribute('data-lumaleum-active-field', marker);
+                const tag = el.tagName.toLowerCase();
+                const type = (el.getAttribute('type') || '').toLowerCase();
+                const name = el.getAttribute('name') || '';
+                const role = (el.getAttribute('role') || '').toLowerCase();
                 const contenteditable = el.getAttribute('contenteditable');
-                if (el.isContentEditable || contenteditable === 'true' ||
-                    contenteditable === '' || contenteditable === 'plaintext-only') {
-                    el.textContent = text;
-                } else {
-                    el.value = text;
-                }
-                el.dispatchEvent(new Event('input', {bubbles: true}));
-                el.dispatchEvent(new Event('change', {bubbles: true}));
-                const form = el.closest('form');
-                if (form) {
-                    const submit = form.querySelector('button[type="submit"], input[type="submit"]');
-                    if (submit) {
-                        submit.click();
-                        return {action: 'submit'};
-                    }
-                    form.submit();
-                    return {action: 'submit'};
-                }
-                if (el.tagName === 'INPUT' && el.type === 'search') {
-                    el.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
-                    return {action: 'submit'};
-                }
-                return {action: 'typed'};
+                const isContenteditable = el.isContentEditable ||
+                    (contenteditable !== null &&
+                     (contenteditable === '' || contenteditable.toLowerCase() === 'true' ||
+                      contenteditable.toLowerCase() === 'plaintext-only'));
+                return {
+                    found: true,
+                    search: type === 'search' || name === 'q' || role === 'combobox' ||
+                        (tag === 'textarea' && name === 'q'),
+                    inForm: !!el.closest('form') || !!el.form,
+                    contenteditable: isContenteditable,
+                };
             }""",
-            [field_name, text],
+            [field_name, marker],
         )
+        if not metadata.get("found"):
+            return {"action": "error", "message": "Field not found"}
+        locator = tab.page.locator('[data-lumaleum-active-field="' + marker + '"]')
+        if metadata.get("contenteditable"):
+            locator.type(text)
+        else:
+            locator.fill(text)
+        should_submit = metadata.get("search") or metadata.get("inForm")
+        if should_submit:
+            tab.page.keyboard.press("Enter")
+            tab.page.wait_for_load_state("domcontentloaded", timeout=10000)
         tab.page.wait_for_timeout(500)
         tab.title = tab.page.title()
         tab.touch()
-        return result
+        if should_submit:
+            return {"action": "submit", "url": tab.page.url}
+        return {"action": "typed"}
 
     def _scroll(self, url, delta_y):
         tab = self._get_or_create_tab(url)
