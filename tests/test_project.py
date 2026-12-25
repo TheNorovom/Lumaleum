@@ -1,5 +1,6 @@
 from pathlib import Path
 import json
+import struct
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -103,6 +104,55 @@ class ProjectTests(unittest.TestCase):
             "BookmarksPage.xaml",
         ):
             self.assertIn(name, page_items)
+
+    def test_startpage_is_default_and_yandex_is_removed(self):
+        browser_page = (ROOT / "src/Lumaleum/BrowserPage.xaml.cs").read_text(encoding="utf-8")
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("https://www.startpage.com/sp/search?query=", browser_page)
+        self.assertNotIn("ya.ru", browser_page)
+        self.assertNotIn("ya.ru", readme)
+        self.assertNotIn("Яндекс", readme)
+
+    def test_browser_input_and_scroll_controls_are_wired(self):
+        xaml = (ROOT / "src/Lumaleum/BrowserPage.xaml").read_text(encoding="utf-8")
+        code = (ROOT / "src/Lumaleum/BrowserPage.xaml.cs").read_text(encoding="utf-8")
+        api_client = (ROOT / "src/Lumaleum/Services/BrowserApiClient.cs").read_text(encoding="utf-8")
+        for value in ("Введите текст:", "Отмена", "Отправить", "ScrollUpButton", "ScrollDownButton", "▲", "▼"):
+            self.assertIn(value, xaml)
+        for value in ("OnInputCancel", "OnScrollUpClick", "OnScrollDownClick", "ScrollPageAsync", "result.Value"):
+            self.assertIn(value, code)
+        self.assertIn("public string Value", api_client)
+        self.assertIn('ContainsKey("value")', api_client)
+
+    def test_scaled_assets_exist_and_are_packaged(self):
+        content_items = {
+            item.attrib.get("Include") for item in self.project.findall(".//m:Content", MSBUILD_NS)
+        }
+        names = (
+            "Square44x44Logo",
+            "Square150x150Logo",
+            "Wide310x150Logo",
+            "StoreLogo",
+            "SplashScreen",
+            "LockScreenLogo",
+        )
+        for name in names:
+            for suffix in (".png", ".scale-100.png", ".scale-200.png"):
+                relative = "Assets\\" + name + suffix
+                self.assertIn(relative, content_items)
+                asset = ROOT / "src/Lumaleum" / relative.replace("\\", "/")
+                self.assertTrue(asset.is_file(), str(asset))
+                data = asset.read_bytes()
+                self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+                width, height = struct.unpack("!II", data[16:24])
+                self.assertGreater(width, 0)
+                self.assertGreater(height, 0)
+
+    def test_manifest_uses_brand_background(self):
+        visual_elements = self.manifest.find(".//uap:VisualElements", UAP_NS)
+        splash = self.manifest.find(".//uap:SplashScreen", UAP_NS)
+        self.assertEqual(visual_elements.attrib["BackgroundColor"], "#FF071B2B")
+        self.assertEqual(splash.attrib["BackgroundColor"], "#FF071B2B")
 
     def test_solution_has_arm_configurations(self):
         solution = (ROOT / "Lumaleum.sln").read_text(encoding="utf-8")

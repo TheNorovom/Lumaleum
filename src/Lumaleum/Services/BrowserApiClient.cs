@@ -28,6 +28,7 @@ namespace Lumaleum.Services
         public string Url { get; set; }
         public string FieldName { get; set; }
         public string FieldType { get; set; }
+        public string Value { get; set; }
         public string DownloadUrl { get; set; }
         public string FileName { get; set; }
     }
@@ -77,7 +78,7 @@ namespace Lumaleum.Services
         public async Task<RenderResult> RenderAsync(string url, int quality)
         {
             var requestUrl = BuildUrl("/api/render?url=" + Uri.EscapeDataString(url)
-                + "&quality=" + quality + "&w=480&h=800");
+                + "&quality=" + quality + "&w=390&h=844");
             using (var response = await _transport.GetAsync(requestUrl))
             {
                 await EnsureSuccessAsync(response);
@@ -85,8 +86,8 @@ namespace Lumaleum.Services
                 var result = new RenderResult();
                 result.Screenshot = bytes;
                 result.ContentType = response.Content.Headers.ContentType?.MediaType ?? "image/jpeg";
-                result.Width = 480;
-                result.Height = 800;
+                result.Width = 390;
+                result.Height = 844;
                 var titleHeader = response.Headers.Contains("X-Page-Title")
                     ? response.Headers.GetValues("X-Page-Title")
                     : null;
@@ -191,6 +192,7 @@ namespace Lumaleum.Services
                 if (obj.ContainsKey("url")) result.Url = obj.GetNamedValue("url").GetString();
                 if (obj.ContainsKey("field")) result.FieldName = obj.GetNamedValue("field").GetString();
                 if (obj.ContainsKey("type")) result.FieldType = obj.GetNamedValue("type").GetString();
+                if (obj.ContainsKey("value")) result.Value = obj.GetNamedValue("value").GetString();
                 if (obj.ContainsKey("download_url")) result.DownloadUrl = obj.GetNamedValue("download_url").GetString();
                 if (obj.ContainsKey("file_name")) result.FileName = obj.GetNamedValue("file_name").GetString();
             }

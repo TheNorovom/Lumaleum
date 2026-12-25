@@ -103,8 +103,8 @@ class BackendServerTests(unittest.TestCase):
                 "screenshot": b"fake-jpeg",
                 "title": "Test",
                 "url": "https://example.com",
-                "width": 480,
-                "height": 800,
+                "width": 390,
+                "height": 844,
             }
             with self._get("/api/render?url=example.com&token=" + self.token) as response:
                 self.assertEqual(response.status, 200)
@@ -119,8 +119,8 @@ class BackendServerTests(unittest.TestCase):
                 "screenshot": b"fake-jpeg",
                 "title": "Results",
                 "url": current_url,
-                "width": 480,
-                "height": 800,
+                "width": 390,
+                "height": 844,
             }
             with self._get("/api/render?url=https://www.google.com/&token=" + self.token) as response:
                 self.assertEqual(response.headers.get("X-Page-Url"), current_url)
@@ -153,10 +153,11 @@ class BrowserEngineTests(unittest.TestCase):
         self.assertIn("googlesyndication.com", BLOCKED_DOMAINS)
         self.assertIn("googleadservices.com", BLOCKED_DOMAINS)
 
-    def test_viewport_matches_lumia(self):
-        from browser_engine import VIEWPORT_WIDTH, VIEWPORT_HEIGHT
-        self.assertEqual(VIEWPORT_WIDTH, 480)
-        self.assertEqual(VIEWPORT_HEIGHT, 800)
+    def test_viewport_matches_iphone_profile(self):
+        from browser_engine import DEVICE_SCALE_FACTOR, VIEWPORT_WIDTH, VIEWPORT_HEIGHT
+        self.assertEqual(VIEWPORT_WIDTH, 390)
+        self.assertEqual(VIEWPORT_HEIGHT, 844)
+        self.assertEqual(DEVICE_SCALE_FACTOR, 2)
 
     def test_tab_ttl_is_5_minutes(self):
         from browser_engine import PAGE_TTL
@@ -183,16 +184,29 @@ class BrowserEngineTests(unittest.TestCase):
         tab.touch()
         self.assertGreater(tab.last_active, old)
 
-    def test_webkit_launch_has_no_chromium_args(self):
+    def test_webkit_uses_persistent_mobile_profile(self):
         import inspect
-        from browser_engine import BrowserEngine
+        from browser_engine import (
+            ANTI_DETECT_SCRIPT,
+            BROWSER_PROFILE_PATH,
+            BrowserEngine,
+            MOBILE_USER_AGENT,
+        )
         source = inspect.getsource(BrowserEngine._ensure_initialized)
         self.assertNotIn("--no-sandbox", source)
         self.assertNotIn("--disable-dev-shm-usage", source)
         self.assertNotIn("--disable-gpu", source)
         self.assertNotIn("--single-process", source)
-        self.assertIn("webkit.launch(headless=True)", source)
+        self.assertIn("launch_persistent_context", source)
+        self.assertIn("user_data_dir=str(BROWSER_PROFILE_PATH)", source)
+        self.assertIn("add_init_script", source)
         self.assertIn("self._browser is None or not self._browser.is_connected()", source)
+        self.assertEqual(BROWSER_PROFILE_PATH.name, "browser-profile")
+        self.assertIn("iPhone", MOBILE_USER_AGENT)
+        self.assertIn("Mobile", MOBILE_USER_AGENT)
+        self.assertIn("navigator, 'webdriver'", ANTI_DETECT_SCRIPT)
+        self.assertIn("navigator, 'languages'", ANTI_DETECT_SCRIPT)
+        self.assertIn("navigator, 'platform'", ANTI_DETECT_SCRIPT)
 
     def test_tap_supports_contenteditable_and_stable_field_ids(self):
         import inspect
@@ -207,6 +221,19 @@ class BrowserEngineTests(unittest.TestCase):
         self.assertIn("locator.type", type_source)
         self.assertIn("keyboard.press", type_source)
         self.assertIn("wait_for_load_state", type_source)
+
+    def test_tabs_share_persistent_context_and_close_only_page(self):
+        from browser_engine import BrowserEngine
+        engine = BrowserEngine()
+        context = mock.Mock()
+        page = mock.Mock()
+        context.new_page.return_value = page
+        engine._context = context
+        tab = engine._get_or_create_tab("https://example.com")
+        context.new_page.assert_called_once_with()
+        engine._close_tab(tab.id)
+        page.close.assert_called_once_with()
+        context.close.assert_not_called()
 
     def test_default_port_is_8081(self):
         import argparse

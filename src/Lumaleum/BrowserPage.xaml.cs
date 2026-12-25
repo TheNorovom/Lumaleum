@@ -88,7 +88,7 @@ namespace Lumaleum
             {
                 return "https://" + input;
             }
-            return "https://ya.ru/search/?text=" + Uri.EscapeDataString(input);
+            return "https://www.startpage.com/sp/search?query=" + Uri.EscapeDataString(input);
         }
 
         private static string DescribeError(Exception ex)
@@ -102,6 +102,25 @@ namespace Lumaleum
                         : ": " + apiException.ResponseBody);
             }
             return ex.Message;
+        }
+
+        private async Task SetScreenshotAsync(byte[] screenshot)
+        {
+            using (var stream = new InMemoryRandomAccessStream())
+            {
+                using (var writer = new DataWriter(stream))
+                {
+                    writer.WriteBytes(screenshot);
+                    await writer.StoreAsync();
+                    writer.DetachStream();
+                }
+                stream.Seek(0);
+                var bitmap = new BitmapImage();
+                await bitmap.SetSourceAsync(stream);
+                PageImage.Source = bitmap;
+            }
+            PageImage.Visibility = Visibility.Visible;
+            LoadingText.Visibility = Visibility.Collapsed;
         }
 
         private async Task RenderAsync(string url)
@@ -122,21 +141,7 @@ namespace Lumaleum
                 var result = await _api.RenderAsync(url, quality);
                 if (result.Screenshot != null && result.Screenshot.Length > 0)
                 {
-                    using (var stream = new InMemoryRandomAccessStream())
-                    {
-                        using (var writer = new DataWriter(stream))
-                        {
-                            writer.WriteBytes(result.Screenshot);
-                            await writer.StoreAsync();
-                            writer.DetachStream();
-                        }
-                        stream.Seek(0);
-                        var bitmap = new BitmapImage();
-                        await bitmap.SetSourceAsync(stream);
-                        PageImage.Source = bitmap;
-                    }
-                    PageImage.Visibility = Visibility.Visible;
-                    LoadingText.Visibility = Visibility.Collapsed;
+                    await SetScreenshotAsync(result.Screenshot);
                     if (_currentTab != null && !string.IsNullOrEmpty(result.Title))
                     {
                         _currentTab.Title = result.Title;
@@ -159,6 +164,44 @@ namespace Lumaleum
             }
         }
 
+        private async void OnScrollUpClick(object sender, RoutedEventArgs e)
+        {
+            await ScrollPageAsync(-400);
+        }
+
+        private async void OnScrollDownClick(object sender, RoutedEventArgs e)
+        {
+            await ScrollPageAsync(400);
+        }
+
+        private async Task ScrollPageAsync(int deltaY)
+        {
+            if (_isNavigating || _currentTab == null || string.IsNullOrEmpty(_currentTab.Url))
+            {
+                return;
+            }
+            _isNavigating = true;
+            try
+            {
+                LoadSettings();
+                var result = await _api.ScrollAsync(_currentTab.Url, deltaY);
+                if (result != null && result.Screenshot != null && result.Screenshot.Length > 0)
+                {
+                    await SetScreenshotAsync(result.Screenshot);
+                    StatusText.Visibility = Visibility.Collapsed;
+                }
+            }
+            catch (Exception ex)
+            {
+                StatusText.Text = "Ошибка: " + DescribeError(ex);
+                StatusText.Visibility = Visibility.Visible;
+            }
+            finally
+            {
+                _isNavigating = false;
+            }
+        }
+
         private async void OnPageTapped(object sender, Windows.UI.Xaml.Input.TappedRoutedEventArgs e)
         {
             if (_isNavigating || _currentTab == null || string.IsNullOrEmpty(_currentTab.Url))
@@ -166,8 +209,8 @@ namespace Lumaleum
                 return;
             }
             var position = e.GetPosition(PageImage);
-            var x = (int)(position.X / PageImage.ActualWidth * 480);
-            var y = (int)(position.Y / PageImage.ActualHeight * 800);
+            var x = (int)(position.X / PageImage.ActualWidth * 390);
+            var y = (int)(position.Y / PageImage.ActualHeight * 844);
             try
             {
                 LoadSettings();
@@ -180,6 +223,7 @@ namespace Lumaleum
                 {
                     case "input":
                         _currentField = result.FieldName;
+                        InputBox.Text = result.Value ?? string.Empty;
                         InputPanel.Visibility = Visibility.Visible;
                         InputBox.Focus(FocusState.Programmatic);
                         break;
@@ -212,6 +256,13 @@ namespace Lumaleum
                 StatusText.Text = "Ошибка: " + DescribeError(ex);
                 StatusText.Visibility = Visibility.Visible;
             }
+        }
+
+        private void OnInputCancel(object sender, RoutedEventArgs e)
+        {
+            InputPanel.Visibility = Visibility.Collapsed;
+            InputBox.Text = string.Empty;
+            _currentField = string.Empty;
         }
 
         private async void OnInputSubmit(object sender, RoutedEventArgs e)

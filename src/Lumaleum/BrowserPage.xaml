@@ -29,27 +29,56 @@
       </Grid>
     </ScrollViewer>
 
+    <StackPanel Grid.Row="0"
+                Orientation="Vertical"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Bottom"
+                Margin="0,0,8,8">
+      <Button x:Name="ScrollUpButton"
+              Content="▲"
+              Width="44"
+              Height="44"
+              Padding="0"
+              Margin="0,0,0,4"
+              Click="OnScrollUpClick" />
+      <Button x:Name="ScrollDownButton"
+              Content="▼"
+              Width="44"
+              Height="44"
+              Padding="0"
+              Click="OnScrollDownClick" />
+    </StackPanel>
+
     <Border Grid.Row="1"
             Background="#FF1A1A1A"
             Padding="8"
             Visibility="Collapsed"
             x:Name="InputPanel">
-      <Grid>
-        <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="*" />
-          <ColumnDefinition Width="Auto" />
-        </Grid.ColumnDefinitions>
+      <StackPanel>
+        <TextBlock Text="Введите текст:"
+                   Foreground="White"
+                   FontSize="14"
+                   Margin="0,0,0,6" />
         <TextBox x:Name="InputBox"
                  PlaceholderText="Введите текст…"
                  Height="40"
                  VerticalAlignment="Center" />
-        <Button Grid.Column="1"
-                Content="OK"
-                Width="80"
-                Height="40"
-                Margin="8,0,0,0"
-                Click="OnInputSubmit" />
-      </Grid>
+        <StackPanel Orientation="Horizontal"
+                    HorizontalAlignment="Right"
+                    Margin="0,8,0,0">
+          <Button x:Name="CancelInputButton"
+                  Content="Отмена"
+                  Width="100"
+                  Height="40"
+                  Margin="0,0,8,0"
+                  Click="OnInputCancel" />
+          <Button x:Name="SubmitInputButton"
+                  Content="Отправить"
+                  Width="110"
+                  Height="40"
+                  Click="OnInputSubmit" />
+        </StackPanel>
+      </StackPanel>
     </Border>
 
     <TextBlock x:Name="StatusText"

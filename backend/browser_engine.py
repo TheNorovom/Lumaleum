@@ -1,7 +1,7 @@
 """Lightweight headless WebKit rendering engine for Lumaleum.
 
 Uses Playwright with WebKit to render pages at a mobile viewport
-(480x800, matching Lumia 640 XL) and return JPEG/WebP screenshots.
+(390x844, iPhone profile) and return JPEG/WebP screenshots.
 No Chromium involved — WebKit is much lighter on memory and CPU.
 
 Tabs are managed with automatic unload of inactive tabs.
@@ -14,12 +14,24 @@ import queue
 import threading
 import time
 from concurrent.futures import Future
+from pathlib import Path
 from urllib.parse import urlparse
 
-VIEWPORT_WIDTH = 480
-VIEWPORT_HEIGHT = 800
+VIEWPORT_WIDTH = 390
+VIEWPORT_HEIGHT = 844
+DEVICE_SCALE_FACTOR = 2
 PAGE_TTL = 300
 MAX_TABS = 5
+BROWSER_PROFILE_PATH = Path.home() / ".config" / "lumaleum" / "browser-profile"
+MOBILE_USER_AGENT = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
+)
+ANTI_DETECT_SCRIPT = (
+    "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+    "Object.defineProperty(navigator, 'languages', {get: () => ['ru-RU', 'ru', 'en-US', 'en']});"
+    "Object.defineProperty(navigator, 'platform', {get: () => 'iPhone'});"
+)
 
 BLOCKED_DOMAINS = {
     "doubleclick.net",
@@ -94,6 +106,7 @@ class BrowserEngine:
     def __init__(self, max_tabs=MAX_TABS):
         self._playwright = None
         self._browser = None
+        self._context = None
         self._tabs = {}
         self._max_tabs = max_tabs
         self._initialized = False
@@ -150,7 +163,12 @@ class BrowserEngine:
 
     def _ensure_initialized(self):
         try:
-            needs_restart = self._browser is None or not self._browser.is_connected()
+            if hasattr(self._browser, "is_connected"):
+                needs_restart = self._browser is None or not self._browser.is_connected()
+            else:
+                needs_restart = self._context is None
+            if self._context is None:
+                needs_restart = True
         except Exception:
             needs_restart = True
         if not needs_restart:
@@ -163,17 +181,34 @@ class BrowserEngine:
             raise BrowserError(
                 "Playwright is not installed. Run: pip install playwright && playwright install webkit"
             )
+        BROWSER_PROFILE_PATH.mkdir(parents=True, exist_ok=True)
         self._playwright = sync_playwright().start()
-        self._browser = self._playwright.webkit.launch(headless=True)
+        self._context = self._playwright.webkit.launch_persistent_context(
+            user_data_dir=str(BROWSER_PROFILE_PATH),
+            headless=True,
+            viewport={"width": VIEWPORT_WIDTH, "height": VIEWPORT_HEIGHT},
+            user_agent=MOBILE_USER_AGENT,
+            device_scale_factor=DEVICE_SCALE_FACTOR,
+            is_mobile=True,
+            has_touch=True,
+            locale="ru-RU",
+        )
+        self._browser = self._context.browser or self._context
+        self._context.add_init_script(script=ANTI_DETECT_SCRIPT)
         self._initialized = True
 
     def _shutdown_playwright(self):
         for tab in list(self._tabs.values()):
             try:
-                tab.page.context.close()
+                tab.page.close()
             except Exception:
                 pass
         self._tabs.clear()
+        if self._context is not None:
+            try:
+                self._context.close()
+            except Exception:
+                pass
         if self._browser is not None:
             try:
                 self._browser.close()
@@ -184,6 +219,7 @@ class BrowserEngine:
                 self._playwright.stop()
             except Exception:
                 pass
+        self._context = None
         self._browser = None
         self._playwright = None
         self._initialized = False
@@ -203,17 +239,7 @@ class BrowserEngine:
             return getattr(self, "_" + operation)(*args)
 
     def _create_context(self):
-        return self._browser.new_context(
-            viewport={"width": VIEWPORT_WIDTH, "height": VIEWPORT_HEIGHT},
-            user_agent=(
-                "Mozilla/5.0 (Windows Phone 10.0; Android 6.0.1; Lumia 640 XL) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0 Mobile Safari/537.36 Edge/15.15063"
-            ),
-            device_scale_factor=1,
-            is_mobile=True,
-            has_touch=True,
-            locale="ru-RU",
-        )
+        return self._context
 
     def _setup_blocking(self, page):
         def route_handler(route):
@@ -252,7 +278,7 @@ class BrowserEngine:
         tab = self._tabs.pop(tab_id, None)
         if tab:
             try:
-                tab.page.context.close()
+                tab.page.close()
             except Exception:
                 pass
 
@@ -340,6 +366,7 @@ class BrowserEngine:
                         field: field,
                         type: editable.type || 'text',
                         tag: tag,
+                        value: editable.value !== undefined ? editable.value : (editable.textContent || ''),
                     };
                 }
                 let link = el.closest ? el.closest('a[href]') : null;
