@@ -111,6 +111,7 @@ namespace Lumaleum
                 return;
             }
             _isNavigating = true;
+            LoadSettings();
             var settings = ServerSettings.Load();
             LoadingText.Text = "Загрузка…";
             LoadingText.Visibility = Visibility.Visible;
@@ -121,16 +122,19 @@ namespace Lumaleum
                 var result = await _api.RenderAsync(url, quality);
                 if (result.Screenshot != null && result.Screenshot.Length > 0)
                 {
-                    var stream = new InMemoryRandomAccessStream();
-                    using (var writer = new DataWriter(stream))
+                    using (var stream = new InMemoryRandomAccessStream())
                     {
-                        writer.WriteBytes(result.Screenshot);
-                        await writer.StoreAsync();
+                        using (var writer = new DataWriter(stream))
+                        {
+                            writer.WriteBytes(result.Screenshot);
+                            await writer.StoreAsync();
+                            writer.DetachStream();
+                        }
+                        stream.Seek(0);
+                        var bitmap = new BitmapImage();
+                        await bitmap.SetSourceAsync(stream);
+                        PageImage.Source = bitmap;
                     }
-                    stream.Seek(0);
-                    var bitmap = new BitmapImage();
-                    await bitmap.SetSourceAsync(stream);
-                    PageImage.Source = bitmap;
                     PageImage.Visibility = Visibility.Visible;
                     LoadingText.Visibility = Visibility.Collapsed;
                     if (_currentTab != null && !string.IsNullOrEmpty(result.Title))
@@ -166,6 +170,7 @@ namespace Lumaleum
             var y = (int)(position.Y / PageImage.ActualHeight * 800);
             try
             {
+                LoadSettings();
                 var result = await _api.TapAsync(_currentTab.Url, x, y);
                 if (result == null)
                 {
@@ -220,6 +225,7 @@ namespace Lumaleum
             }
             try
             {
+                LoadSettings();
                 var result = await _api.TypeTextAsync(_currentTab.Url, _currentField, text);
                 if (result != null && result.Action == "submit")
                 {
