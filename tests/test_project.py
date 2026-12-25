@@ -151,8 +151,8 @@ class ProjectTests(unittest.TestCase):
     def test_manifest_uses_brand_background(self):
         visual_elements = self.manifest.find(".//uap:VisualElements", UAP_NS)
         splash = self.manifest.find(".//uap:SplashScreen", UAP_NS)
-        self.assertEqual(visual_elements.attrib["BackgroundColor"], "#FF071B2B")
-        self.assertEqual(splash.attrib["BackgroundColor"], "#FF071B2B")
+        self.assertEqual(visual_elements.attrib["BackgroundColor"], "#071B2B")
+        self.assertEqual(splash.attrib["BackgroundColor"], "#071B2B")
 
     def test_solution_has_arm_configurations(self):
         solution = (ROOT / "Lumaleum.sln").read_text(encoding="utf-8")
