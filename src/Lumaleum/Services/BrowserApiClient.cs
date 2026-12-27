@@ -75,10 +75,11 @@ namespace Lumaleum.Services
             throw new BrowserApiException(response.StatusCode, body);
         }
 
-        public async Task<RenderResult> RenderAsync(string url, int quality)
+        public async Task<RenderResult> RenderAsync(string url, int quality, bool newTab = false)
         {
             var requestUrl = BuildUrl("/api/render?url=" + Uri.EscapeDataString(url)
-                + "&quality=" + quality + "&w=390&h=844");
+                + "&quality=" + quality + "&w=390&h=844"
+                + (newTab ? "&new_tab=1" : ""));
             using (var response = await _transport.GetAsync(requestUrl))
             {
                 await EnsureSuccessAsync(response);
@@ -134,6 +135,30 @@ namespace Lumaleum.Services
                 await EnsureSuccessAsync(response);
                 var bytes = await response.Content.ReadAsByteArrayAsync();
                 return new ScrollResult { Screenshot = bytes };
+            }
+        }
+
+        public async Task<NavigationResult> GoBackAsync(string url)
+        {
+            return await GetNavigationResult("/api/back?url=" + Uri.EscapeDataString(url));
+        }
+
+        public async Task<NavigationResult> GoForwardAsync(string url)
+        {
+            return await GetNavigationResult("/api/forward?url=" + Uri.EscapeDataString(url));
+        }
+
+        private async Task<NavigationResult> GetNavigationResult(string pathAndQuery)
+        {
+            using (var response = await _transport.GetAsync(BuildUrl(pathAndQuery)))
+            {
+                await EnsureSuccessAsync(response);
+                var json = await response.Content.ReadAsStringAsync();
+                var obj = Windows.Data.Json.JsonObject.Parse(json);
+                return new NavigationResult
+                {
+                    Url = obj.ContainsKey("url") ? obj.GetNamedValue("url").GetString() : string.Empty
+                };
             }
         }
 
@@ -218,6 +243,11 @@ namespace Lumaleum.Services
             }
             return result;
         }
+    }
+
+    public sealed class NavigationResult
+    {
+        public string Url { get; set; }
     }
 
     public sealed class ScrollResult

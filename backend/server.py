@@ -79,6 +79,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._handle_tap(query)
             elif parsed.path == "/api/scroll":
                 self._handle_scroll(query)
+            elif parsed.path == "/api/back":
+                self._handle_history(query, False)
+            elif parsed.path == "/api/forward":
+                self._handle_history(query, True)
             elif parsed.path == "/api/proxy":
                 self._handle_proxy(query)
             else:
@@ -121,8 +125,9 @@ class RequestHandler(BaseHTTPRequestHandler):
             else:
                 self._send_json(400, {"error": "invalid url"})
                 return
+        new_tab = query.get("new_tab", ["0"])[0] == "1"
         engine = get_engine()
-        result = engine.render(url, quality)
+        result = engine.render(url, quality, True) if new_tab else engine.render(url, quality)
         page_url = result["url"]
         import base64
         title_b64 = base64.b64encode(result["title"].encode("utf-8")).decode("ascii")
@@ -165,6 +170,15 @@ class RequestHandler(BaseHTTPRequestHandler):
         engine = get_engine()
         result = engine.scroll(url, dy)
         self._send_binary(200, result["screenshot"], "image/jpeg")
+
+    def _handle_history(self, query, forward):
+        url = query.get("url", [""])[0]
+        if not url:
+            self._send_json(400, {"error": "missing url"})
+            return
+        engine = get_engine()
+        result = engine.forward(url) if forward else engine.back(url)
+        self._send_json(200, result)
 
     def _handle_proxy(self, query):
         import urllib.request

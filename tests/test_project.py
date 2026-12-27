@@ -131,12 +131,39 @@ class ProjectTests(unittest.TestCase):
         for signature in (
             "public async Task NavigateAsync(string input)",
             "public async Task RefreshAsync()",
-            "private async Task RenderAsync(string url)",
+            "private async Task RenderAsync(string url, bool newTab = false)",
         ):
             start = code.index(signature)
             body = code[start:start + 300]
             self.assertIn("StatusText.Text = string.Empty;", body)
             self.assertIn("StatusText.Visibility = Visibility.Collapsed;", body)
+
+    def test_history_navigation_is_wired(self):
+        browser_page = (ROOT / "src/Lumaleum/BrowserPage.xaml.cs").read_text(encoding="utf-8")
+        api_client = (ROOT / "src/Lumaleum/Services/BrowserApiClient.cs").read_text(encoding="utf-8")
+        main_page = (ROOT / "src/Lumaleum/MainPage.xaml.cs").read_text(encoding="utf-8")
+        for value in ("NavigateHistoryAsync", "RenderPageAsync", "UpdateMainPageAddress"):
+            self.assertIn(value, browser_page)
+        self.assertIn("_api.GoBackAsync", browser_page)
+        self.assertIn("_api.GoForwardAsync", browser_page)
+        self.assertNotIn("Task.CompletedTask", browser_page)
+        self.assertIn("/api/back", api_client)
+        self.assertIn("/api/forward", api_client)
+        self.assertIn("class NavigationResult", api_client)
+        self.assertIn("newTab", browser_page)
+        self.assertIn("new_tab=1", api_client)
+        self.assertIn("_currentTab.Url = result.Url", browser_page)
+        self.assertIn("UpdateAddressBar()", main_page)
+
+    def test_release_service_and_changelog(self):
+        service = (ROOT / "lumaleum.service").read_text(encoding="utf-8")
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("MemoryHigh=350M", service)
+        self.assertIn("MemoryMax=500M", service)
+        self.assertIn("MemoryHigh=350M", readme)
+        self.assertIn("MemoryMax=500M", readme)
+        self.assertIn("## Версии / Changelog", readme)
+        self.assertIn("v1.0.0.0", readme)
 
     def test_scaled_assets_exist_and_are_packaged(self):
         content_items = {

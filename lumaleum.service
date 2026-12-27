@@ -1,0 +1,14 @@
+[Unit]
+Description=Lumaleum backend
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/lumaleum/backend
+ExecStart=/usr/bin/python3 /opt/lumaleum/backend/server.py --host 0.0.0.0 --port 8081
+Restart=on-failure
+MemoryHigh=350M
+MemoryMax=500M
+
+[Install]
+WantedBy=multi-user.target

@@ -4,6 +4,7 @@ using Windows.Storage.Streams;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Media.Imaging;
+using Windows.UI.Xaml.Media;
 using Windows.UI.Xaml.Navigation;
 using Lumaleum.Models;
 using Lumaleum.Services;
@@ -52,6 +53,7 @@ namespace Lumaleum
                 return;
             }
             var url = NormalizeUrl(input);
+            var newTab = _currentTab == null || string.IsNullOrEmpty(_currentTab.Url);
             if (_currentTab != null)
             {
                 _currentTab.Url = url;
@@ -59,7 +61,7 @@ namespace Lumaleum
                 _currentTab.LastVisited = DateTime.Now;
             }
             HistoryStore.Current.Add(url, url);
-            await RenderAsync(url);
+            await RenderAsync(url, newTab);
         }
 
         public async Task RefreshAsync()
@@ -74,12 +76,61 @@ namespace Lumaleum
 
         public async Task GoBackAsync()
         {
-            await Task.CompletedTask;
+            await NavigateHistoryAsync(true);
         }
 
         public async Task GoForwardAsync()
         {
-            await Task.CompletedTask;
+            await NavigateHistoryAsync(false);
+        }
+
+        private async Task NavigateHistoryAsync(bool goBack)
+        {
+            if (_isNavigating || _currentTab == null || string.IsNullOrEmpty(_currentTab.Url))
+            {
+                return;
+            }
+            StatusText.Text = string.Empty;
+            StatusText.Visibility = Visibility.Collapsed;
+            _isNavigating = true;
+            try
+            {
+                LoadSettings();
+                var result = goBack
+                    ? await _api.GoBackAsync(_currentTab.Url)
+                    : await _api.GoForwardAsync(_currentTab.Url);
+                if (result != null && !string.IsNullOrEmpty(result.Url))
+                {
+                    _currentTab.Url = result.Url;
+                    _currentTab.LastVisited = DateTime.Now;
+                    await RenderPageAsync(result.Url);
+                    UpdateMainPageAddress();
+                }
+            }
+            catch (Exception ex)
+            {
+                StatusText.Text = "Ошибка: " + DescribeError(ex);
+                StatusText.Visibility = Visibility.Visible;
+            }
+            finally
+            {
+                _isNavigating = false;
+            }
+        }
+
+        private void UpdateMainPageAddress()
+        {
+            var parent = VisualTreeHelper.GetParent(this);
+            while (parent != null)
+            {
+                var mainPage = parent as MainPage;
+                if (mainPage != null)
+                {
+                    mainPage.UpdateAddressBar();
+                    return;
+                }
+                parent = VisualTreeHelper.GetParent(parent);
+            }
         }
 
         private string NormalizeUrl(string input)
@@ -127,7 +178,7 @@ namespace Lumaleum
             LoadingText.Visibility = Visibility.Collapsed;
         }
 
-        private async Task RenderAsync(string url)
+        private async Task RenderAsync(string url, bool newTab = false)
         {
             StatusText.Text = string.Empty;
             StatusText.Visibility = Visibility.Collapsed;
@@ -136,6 +187,18 @@ namespace Lumaleum
                 return;
             }
             _isNavigating = true;
+            try
+            {
+                await RenderPageAsync(url, newTab);
+            }
+            finally
+            {
+                _isNavigating = false;
+            }
+        }
+
+        private async Task RenderPageAsync(string url, bool newTab = false)
+        {
             LoadSettings();
             var settings = ServerSettings.Load();
             LoadingText.Text = "Загрузка…";
@@ -144,7 +207,7 @@ namespace Lumaleum
             try
             {
                 var quality = settings.LowDataMode ? 40 : settings.Quality;
-                var result = await _api.RenderAsync(url, quality);
+                var result = await _api.RenderAsync(url, quality, newTab);
                 if (result.Screenshot != null && result.Screenshot.Length > 0)
                 {
                     await SetScreenshotAsync(result.Screenshot);
@@ -163,10 +226,6 @@ namespace Lumaleum
             {
                 LoadingText.Text = "Ошибка: " + DescribeError(ex);
                 LoadingText.Visibility = Visibility.Visible;
-            }
-            finally
-            {
-                _isNavigating = false;
             }
         }
 

@@ -125,6 +125,30 @@ class BackendServerTests(unittest.TestCase):
             with self._get("/api/render?url=https://www.google.com/&token=" + self.token) as response:
                 self.assertEqual(response.headers.get("X-Page-Url"), current_url)
 
+    def test_render_new_tab_flag_is_forwarded(self):
+        with mock.patch.object(backend_server, "get_engine") as mock_engine:
+            mock_engine.return_value.render.return_value = {
+                "screenshot": b"fake-jpeg",
+                "title": "Test",
+                "url": "https://example.com/",
+                "width": 390,
+                "height": 844,
+            }
+            with self._get("/api/render?url=https://example.com/&new_tab=1&token=" + self.token) as response:
+                self.assertEqual(response.status, 200)
+            mock_engine.return_value.render.assert_called_once_with("https://example.com/", 70, True)
+
+    def test_back_and_forward_endpoints_return_current_url(self):
+        with mock.patch.object(backend_server, "get_engine") as mock_engine:
+            mock_engine.return_value.back.return_value = {"url": "https://example.com/previous"}
+            mock_engine.return_value.forward.return_value = {"url": "https://example.com/next"}
+            with self._get("/api/back?url=https://example.com/&token=" + self.token) as response:
+                self.assertEqual(json.loads(response.read().decode()), {"url": "https://example.com/previous"})
+            with self._get("/api/forward?url=https://example.com/&token=" + self.token) as response:
+                self.assertEqual(json.loads(response.read().decode()), {"url": "https://example.com/next"})
+            mock_engine.return_value.back.assert_called_once_with("https://example.com/")
+            mock_engine.return_value.forward.assert_called_once_with("https://example.com/")
+
     def test_tap_requires_url(self):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             self._get("/api/tap?x=10&y=20&token=" + self.token)
@@ -157,15 +181,15 @@ class BrowserEngineTests(unittest.TestCase):
         from browser_engine import DEVICE_SCALE_FACTOR, VIEWPORT_WIDTH, VIEWPORT_HEIGHT
         self.assertEqual(VIEWPORT_WIDTH, 390)
         self.assertEqual(VIEWPORT_HEIGHT, 844)
-        self.assertEqual(DEVICE_SCALE_FACTOR, 2)
+        self.assertEqual(DEVICE_SCALE_FACTOR, 1)
 
     def test_tab_ttl_is_5_minutes(self):
         from browser_engine import PAGE_TTL
         self.assertEqual(PAGE_TTL, 300)
 
-    def test_max_tabs_is_5(self):
+    def test_max_tabs_is_2(self):
         from browser_engine import MAX_TABS
-        self.assertEqual(MAX_TABS, 5)
+        self.assertEqual(MAX_TABS, 2)
 
     def test_tab_expiry(self):
         from browser_engine import Tab
@@ -233,8 +257,12 @@ class BrowserEngineTests(unittest.TestCase):
         page = mock.Mock()
         context.new_page.return_value = page
         engine._context = context
+        engine._popup_handler = mock.Mock()
         tab = engine._get_or_create_tab("https://example.com")
         context.new_page.assert_called_once_with()
+        context.remove_listener.assert_called_once_with("page", engine._popup_handler)
+        context.on.assert_called_once_with("page", engine._popup_handler)
+        page.close.assert_not_called()
         engine._close_tab(tab.id)
         page.close.assert_called_once_with()
         context.close.assert_not_called()
@@ -247,6 +275,114 @@ class BrowserEngineTests(unittest.TestCase):
             parser.add_argument("--port", type=int, default=int(os.environ.get("LUMALEUM_PORT", "8081")))
             args = parser.parse_args([])
             self.assertEqual(args.port, 8081)
+
+
+class BrowserEngineTabTests(unittest.TestCase):
+    def test_navigation_reuses_tab_but_new_tab_creates_page(self):
+        from browser_engine import BrowserEngine
+        engine = BrowserEngine()
+        context = mock.Mock()
+        context.new_page.side_effect = [mock.Mock(), mock.Mock()]
+        engine._context = context
+        first = engine._get_or_create_tab("https://example.com/a", True)
+        reused = engine._get_or_create_tab("https://example.com/b")
+        self.assertIs(reused, first)
+        self.assertEqual(context.new_page.call_count, 1)
+        second = engine._get_or_create_tab("https://example.com/c", True)
+        self.assertIsNot(second, first)
+        self.assertEqual(context.new_page.call_count, 2)
+
+
+class BrowserEngineRoutingTests(unittest.TestCase):
+    def test_required_ad_domains_are_blocked(self):
+        from browser_engine import BLOCKED_DOMAINS
+        for domain in (
+            "doubleclick.net",
+            "googlesyndication.com",
+            "googleadservices.com",
+            "google-analytics.com",
+            "yandex.ru/metrika",
+            "mc.yandex.ru",
+            "adfox.ru",
+            "begun.ru",
+            "popunder",
+            "propellerads",
+            "exoclick",
+            "adsterra",
+        ):
+            self.assertIn(domain, BLOCKED_DOMAINS)
+
+    def test_route_blocks_ads_and_media(self):
+        from browser_engine import BrowserEngine
+        engine = BrowserEngine()
+        route = mock.Mock()
+        route.request.url = "https://doubleclick.net/ad"
+        route.request.resource_type = "document"
+        engine._handle_route(route)
+        route.abort.assert_called_once_with()
+        route.continue_.assert_not_called()
+
+        route.reset_mock()
+        route.request.url = "https://example.com/video.mp4"
+        route.request.resource_type = "media"
+        engine._handle_route(route)
+        route.abort.assert_called_once_with()
+
+        route.reset_mock()
+        route.request.url = "https://example.com/"
+        route.request.resource_type = "document"
+        engine._handle_route(route)
+        route.continue_.assert_called_once_with()
+        route.abort.assert_not_called()
+
+    def test_persistent_context_installs_route_and_popup_handler(self):
+        import inspect
+        from browser_engine import BrowserEngine
+        source = inspect.getsource(BrowserEngine._ensure_initialized)
+        self.assertIn('route("**/*", self._handle_route)', source)
+        self.assertIn('on("page", self._popup_handler)', source)
+        self.assertIn("lambda p: p.close()", source)
+
+
+class BrowserEngineIdleTests(unittest.TestCase):
+    def test_idle_timeout_is_three_minutes_and_closes_context(self):
+        import time
+        from browser_engine import BrowserEngine, IDLE_TIMEOUT
+        self.assertEqual(IDLE_TIMEOUT, 180)
+        engine = BrowserEngine()
+        engine._context = mock.Mock()
+        engine._last_request_at = time.time() - IDLE_TIMEOUT - 1
+        engine._shutdown_playwright = mock.Mock()
+        engine._shutdown_if_idle()
+        engine._shutdown_playwright.assert_called_once_with()
+
+
+class BrowserEngineHistoryTests(unittest.TestCase):
+    def test_tab_lookup_accepts_current_page_url(self):
+        from browser_engine import BrowserEngine, Tab
+        engine = BrowserEngine()
+        page = mock.Mock()
+        page.url = "https://example.com/current"
+        tab = Tab("tab", "https://example.com/start", page)
+        engine._tabs[tab.id] = tab
+        found = engine._get_or_create_tab("https://example.com/current")
+        self.assertIs(found, tab)
+
+    def test_back_and_forward_use_webkit_history(self):
+        from browser_engine import BrowserEngine, Tab
+        engine = BrowserEngine()
+        page = mock.Mock()
+        page.url = "https://example.com/previous"
+        tab = Tab("tab", "https://example.com/", page)
+        engine._get_or_create_tab = mock.Mock(return_value=tab)
+        result = engine._back("https://example.com/")
+        page.go_back.assert_called_once_with(wait_until="domcontentloaded", timeout=10000)
+        self.assertEqual(result, {"url": "https://example.com/previous"})
+
+        page.url = "https://example.com/next"
+        result = engine._forward("https://example.com/")
+        page.go_forward.assert_called_once_with(wait_until="domcontentloaded", timeout=10000)
+        self.assertEqual(result, {"url": "https://example.com/next"})
 
 
 class BrowserEngineWorkerTests(unittest.TestCase):
@@ -354,6 +490,11 @@ class BrowserEngineRenderTests(unittest.TestCase):
         result = self.engine._render("https://www.google.com/")
         self.page.goto.assert_not_called()
         self.assertEqual(result["url"], "https://www.google.com/search?q=test")
+
+    def test_render_preserves_current_page_for_current_url(self):
+        self.page.url = "https://example.com/previous"
+        self.engine._render("https://example.com/previous")
+        self.page.goto.assert_not_called()
 
     def test_render_gotos_empty_tab(self):
         self.page.url = "about:blank"

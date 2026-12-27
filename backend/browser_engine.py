@@ -15,13 +15,13 @@ import threading
 import time
 from concurrent.futures import Future
 from pathlib import Path
-from urllib.parse import urlparse
 
 VIEWPORT_WIDTH = 390
 VIEWPORT_HEIGHT = 844
-DEVICE_SCALE_FACTOR = 2
+DEVICE_SCALE_FACTOR = 1
 PAGE_TTL = 300
-MAX_TABS = 5
+MAX_TABS = 2
+IDLE_TIMEOUT = 180
 BROWSER_PROFILE_PATH = Path.home() / ".config" / "lumaleum" / "browser-profile"
 MOBILE_USER_AGENT = (
     "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) "
@@ -37,6 +37,13 @@ BLOCKED_DOMAINS = {
     "doubleclick.net",
     "googlesyndication.com",
     "googleadservices.com",
+    "google-analytics.com",
+    "yandex.ru/metrika",
+    "mc.yandex.ru",
+    "adfox.ru",
+    "begun.ru",
+    "popunder",
+    "adsterra",
     "adservice.google.com",
     "analytics.google.com",
     "googletagmanager.com",
@@ -67,8 +74,8 @@ BLOCKED_DOMAINS = {
     "revcontent.com",
     "mgid.com",
     "popads.net",
-    "propellerads.com",
-    "exoclick.com",
+    "propellerads",
+    "exoclick",
     "trafficjunky.net",
 }
 
@@ -114,6 +121,8 @@ class BrowserEngine:
         self._tabs = {}
         self._max_tabs = max_tabs
         self._initialized = False
+        self._last_request_at = time.time()
+        self._popup_handler = None
         self._queue = queue.Queue()
         self._worker = None
         self._worker_lock = threading.Lock()
@@ -136,7 +145,11 @@ class BrowserEngine:
     def _worker_main(self, task_queue):
         try:
             while True:
-                item = task_queue.get()
+                try:
+                    item = task_queue.get(timeout=1.0)
+                except queue.Empty:
+                    self._shutdown_if_idle()
+                    continue
                 try:
                     if item is None:
                         return
@@ -151,11 +164,13 @@ class BrowserEngine:
                         future.set_result(result)
                 finally:
                     task_queue.task_done()
+                    self._last_request_at = time.time()
         finally:
             self._shutdown_playwright()
 
     def _submit(self, callback, *args):
         _, task_queue = self._ensure_worker()
+        self._last_request_at = time.time()
         future = Future()
         task_queue.put((future, callback, args))
         try:
@@ -164,6 +179,10 @@ class BrowserEngine:
             raise
         except Exception as exc:
             raise BrowserError(str(exc))
+
+    def _shutdown_if_idle(self):
+        if self._context is not None and time.time() - self._last_request_at >= IDLE_TIMEOUT:
+            self._shutdown_playwright()
 
     def _ensure_initialized(self):
         try:
@@ -199,9 +218,17 @@ class BrowserEngine:
         )
         self._browser = self._context.browser or self._context
         self._context.add_init_script(script=ANTI_DETECT_SCRIPT)
+        self._context.route("**/*", self._handle_route)
+        self._popup_handler = lambda p: p.close()
+        self._context.on("page", self._popup_handler)
         self._initialized = True
 
     def _shutdown_playwright(self):
+        if self._context is not None and self._popup_handler is not None:
+            try:
+                self._context.remove_listener("page", self._popup_handler)
+            except Exception:
+                pass
         for tab in list(self._tabs.values()):
             try:
                 tab.page.close()
@@ -226,6 +253,7 @@ class BrowserEngine:
         self._context = None
         self._browser = None
         self._playwright = None
+        self._popup_handler = None
         self._initialized = False
 
     def _restart_browser(self):
@@ -245,35 +273,40 @@ class BrowserEngine:
     def _create_context(self):
         return self._context
 
-    def _setup_blocking(self, page):
-        def route_handler(route):
-            url = route.request.url
-            parsed = urlparse(url)
-            domain = parsed.netloc.lower()
-            resource_type = route.request.resource_type
-            for blocked in BLOCKED_DOMAINS:
-                if blocked in domain:
-                    route.abort()
-                    return
-            if resource_type in ("stylesheet",):
-                route.continue_()
-                return
-            route.continue_()
+    def _handle_route(self, route):
+        request = route.request
+        url = request.url.lower()
+        if request.resource_type == "media" or any(
+            blocked in url for blocked in BLOCKED_DOMAINS
+        ):
+            route.abort()
+            return
+        route.continue_()
 
-        page.route("**/*", route_handler)
-
-    def _get_or_create_tab(self, url):
+    def _get_or_create_tab(self, url, new_tab=False):
         self._unload_expired()
-        for tab in self._tabs.values():
-            if tab.url == url and not tab.is_expired():
+        if not new_tab:
+            for tab in self._tabs.values():
+                if tab.is_expired():
+                    continue
+                if tab.url == url or tab.page.url == url:
+                    tab.touch()
+                    return tab
+            if self._tabs:
+                tab = max(self._tabs.values(), key=lambda t: t.last_active)
                 tab.touch()
                 return tab
         if len(self._tabs) >= self._max_tabs:
             oldest = min(self._tabs.values(), key=lambda t: t.last_active)
             self._close_tab(oldest.id)
         context = self._create_context()
-        page = context.new_page()
-        self._setup_blocking(page)
+        if self._popup_handler is not None:
+            context.remove_listener("page", self._popup_handler)
+        try:
+            page = context.new_page()
+        finally:
+            if self._popup_handler is not None:
+                context.on("page", self._popup_handler)
         tab = Tab(hashlib.sha1(url.encode()).hexdigest()[:16], url, page)
         self._tabs[tab.id] = tab
         return tab
@@ -291,7 +324,9 @@ class BrowserEngine:
         for tab_id in expired:
             self._close_tab(tab_id)
 
-    def render(self, url, quality=70):
+    def render(self, url, quality=70, new_tab=False):
+        if new_tab:
+            return self._submit(self._execute_operation, "render", url, quality, True)
         return self._submit(self._execute_operation, "render", url, quality)
 
     def tap(self, url, x, y):
@@ -303,10 +338,18 @@ class BrowserEngine:
     def scroll(self, url, delta_y):
         return self._submit(self._execute_operation, "scroll", url, delta_y)
 
-    def _render(self, url, quality=70):
-        tab = self._get_or_create_tab(url)
+    def back(self, url):
+        return self._submit(self._execute_operation, "back", url)
+
+    def forward(self, url):
+        return self._submit(self._execute_operation, "forward", url)
+
+    def _render(self, url, quality=70, new_tab=False):
+        tab = self._get_or_create_tab(url, True) if new_tab else self._get_or_create_tab(url)
         current_url = tab.page.url
-        if not current_url or current_url == "about:blank" or url != tab.url:
+        if not current_url or current_url == "about:blank" or (
+            url != tab.url and url != current_url
+        ):
             tab.page.goto(url, wait_until="domcontentloaded", timeout=30000)
         tab.page.wait_for_timeout(1500)
         tab.title = tab.page.title()
@@ -488,6 +531,18 @@ class BrowserEngine:
         )
         tab.touch()
         return {"screenshot": screenshot}
+
+    def _back(self, url):
+        tab = self._get_or_create_tab(url)
+        tab.page.go_back(wait_until="domcontentloaded", timeout=10000)
+        tab.touch()
+        return {"url": tab.page.url}
+
+    def _forward(self, url):
+        tab = self._get_or_create_tab(url)
+        tab.page.go_forward(wait_until="domcontentloaded", timeout=10000)
+        tab.touch()
+        return {"url": tab.page.url}
 
     def close_all(self):
         with self._worker_lock:
