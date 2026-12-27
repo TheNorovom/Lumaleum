@@ -86,6 +86,10 @@ def _is_target_closed(error):
     )
 
 
+def _is_execution_context_destroyed(error):
+    return "execution context was destroyed" in str(error).lower()
+
+
 class Tab:
     def __init__(self, tab_id, url, page):
         self.id = tab_id
@@ -311,6 +315,8 @@ class BrowserEngine:
             type="jpeg",
             quality=max(1, min(100, quality)),
             full_page=False,
+            animations="disabled",
+            timeout=10000,
         )
         return {
             "screenshot": screenshot,
@@ -322,8 +328,9 @@ class BrowserEngine:
 
     def _tap(self, url, x, y):
         tab = self._get_or_create_tab(url)
-        result = tab.page.evaluate(
-            """([x, y]) => {
+        try:
+            result = tab.page.evaluate(
+                """([x, y]) => {
                 const deepElementFromPoint = (x, y) => {
                     let el = document.elementFromPoint(x, y);
                     while (el && el.shadowRoot &&
@@ -391,11 +398,24 @@ class BrowserEngine:
                     }
                     return {action: 'navigate', url: href};
                 }
-                el.click();
+                const target = el.closest('button, [role="button"], label, summary, [onclick]') || el;
+                if (typeof target.click === 'function') {
+                    target.click();
+                } else {
+                    target.dispatchEvent(new MouseEvent('click', {
+                        bubbles: true,
+                        cancelable: true,
+                        view: window,
+                    }));
+                }
                 return {action: 'clicked'};
-            }""",
-            [x, y],
-        )
+                }""",
+                [x, y],
+            )
+        except Exception as exc:
+            if not _is_execution_context_destroyed(exc):
+                raise
+            result = {"action": "clicked"}
         tab.touch()
         return result
 
@@ -463,7 +483,9 @@ class BrowserEngine:
         tab = self._get_or_create_tab(url)
         tab.page.evaluate("(dy) => window.scrollBy(0, dy)", delta_y)
         tab.page.wait_for_timeout(300)
-        screenshot = tab.page.screenshot(type="jpeg", quality=70)
+        screenshot = tab.page.screenshot(
+            type="jpeg", quality=70, animations="disabled", timeout=10000
+        )
         tab.touch()
         return {"screenshot": screenshot}
 

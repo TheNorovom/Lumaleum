@@ -124,6 +124,20 @@ class ProjectTests(unittest.TestCase):
         self.assertIn("public string Value", api_client)
         self.assertIn('ContainsKey("value")', api_client)
 
+    def test_navigation_clears_status_and_uses_iphone_coordinates(self):
+        code = (ROOT / "src/Lumaleum/BrowserPage.xaml.cs").read_text(encoding="utf-8")
+        self.assertIn("position.X / PageImage.ActualWidth * 390", code)
+        self.assertIn("position.Y / PageImage.ActualHeight * 844", code)
+        for signature in (
+            "public async Task NavigateAsync(string input)",
+            "public async Task RefreshAsync()",
+            "private async Task RenderAsync(string url)",
+        ):
+            start = code.index(signature)
+            body = code[start:start + 300]
+            self.assertIn("StatusText.Text = string.Empty;", body)
+            self.assertIn("StatusText.Visibility = Visibility.Collapsed;", body)
+
     def test_scaled_assets_exist_and_are_packaged(self):
         content_items = {
             item.attrib.get("Include") for item in self.project.findall(".//m:Content", MSBUILD_NS)

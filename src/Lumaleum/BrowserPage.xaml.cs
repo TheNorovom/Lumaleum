@@ -45,6 +45,8 @@ namespace Lumaleum
 
         public async Task NavigateAsync(string input)
         {
+            StatusText.Text = string.Empty;
+            StatusText.Visibility = Visibility.Collapsed;
             if (string.IsNullOrWhiteSpace(input))
             {
                 return;
@@ -62,6 +64,8 @@ namespace Lumaleum
 
         public async Task RefreshAsync()
         {
+            StatusText.Text = string.Empty;
+            StatusText.Visibility = Visibility.Collapsed;
             if (_currentTab != null && !string.IsNullOrEmpty(_currentTab.Url))
             {
                 await RenderAsync(_currentTab.Url);
@@ -125,6 +129,8 @@ namespace Lumaleum
 
         private async Task RenderAsync(string url)
         {
+            StatusText.Text = string.Empty;
+            StatusText.Visibility = Visibility.Collapsed;
             if (_isNavigating)
             {
                 return;

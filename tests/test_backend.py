@@ -216,6 +216,10 @@ class BrowserEngineTests(unittest.TestCase):
         self.assertIn("isContentEditable", tap_source)
         self.assertIn("data-lumaleum-field", tap_source)
         self.assertIn("action: 'input'", tap_source)
+        self.assertIn("button, [role=\"button\"], label, summary, [onclick]", tap_source)
+        self.assertIn("typeof target.click === 'function'", tap_source)
+        self.assertIn("new MouseEvent('click'", tap_source)
+        self.assertNotIn("el.click();", tap_source)
         type_source = inspect.getsource(BrowserEngine._type_text)
         self.assertIn("locator.fill", type_source)
         self.assertIn("locator.type", type_source)
@@ -320,6 +324,21 @@ class BrowserEngineReconnectTests(unittest.TestCase):
         self.assertEqual(calls.count("render"), 2)
 
 
+class BrowserEngineTapTests(unittest.TestCase):
+    def test_execution_context_destroyed_returns_clicked(self):
+        from browser_engine import BrowserEngine, Tab
+        engine = BrowserEngine()
+        page = mock.Mock()
+        page.evaluate.side_effect = Exception(
+            "Execution context was destroyed, most likely because of a navigation"
+        )
+        tab = Tab("tab", "https://example.com", page)
+        engine._get_or_create_tab = mock.Mock(return_value=tab)
+        result = engine._tap("https://example.com", 10, 20)
+        self.assertEqual(result, {"action": "clicked"})
+        page.evaluate.assert_called_once()
+
+
 class BrowserEngineRenderTests(unittest.TestCase):
     def setUp(self):
         from browser_engine import BrowserEngine, Tab
@@ -347,6 +366,22 @@ class BrowserEngineRenderTests(unittest.TestCase):
         self.engine._render("https://example.com/")
         self.page.goto.assert_called_once_with(
             "https://example.com/", wait_until="domcontentloaded", timeout=30000
+        )
+
+    def test_render_screenshot_disables_animations_and_has_timeout(self):
+        self.engine._render("https://www.google.com/")
+        self.page.screenshot.assert_called_once_with(
+            type="jpeg",
+            quality=70,
+            full_page=False,
+            animations="disabled",
+            timeout=10000,
+        )
+
+    def test_scroll_screenshot_disables_animations_and_has_timeout(self):
+        self.engine._scroll("https://www.google.com/", 100)
+        self.page.screenshot.assert_called_once_with(
+            type="jpeg", quality=70, animations="disabled", timeout=10000
         )
 
 
