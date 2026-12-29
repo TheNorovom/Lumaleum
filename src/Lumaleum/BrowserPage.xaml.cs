@@ -379,7 +379,7 @@ namespace Lumaleum
             if (!string.IsNullOrEmpty(url)) await NavigateAsync(url);
         }
 
-        private async void OnNativeScriptNotify(WebView sender, WebViewScriptNotifyEventArgs args)
+        private async void OnNativeScriptNotify(object sender, NotifyEventArgs args)
         {
             if (!_useHtmlSnapshotMode || _isInteracting || _currentTab == null) return;
             _pollTimer.Stop();
