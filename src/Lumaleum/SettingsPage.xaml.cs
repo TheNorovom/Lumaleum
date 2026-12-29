@@ -23,6 +23,7 @@ namespace Lumaleum
             TokenBox.Password = settings.Token;
             QualitySlider.Value = settings.Quality;
             LowDataToggle.IsOn = settings.LowDataMode;
+            HtmlModeToggle.IsOn = settings.UseHtmlSnapshotMode;
             _api = new BrowserApiClient(settings);
         }
 
@@ -40,6 +41,7 @@ namespace Lumaleum
                 Token = TokenBox.Password,
                 Quality = (int)QualitySlider.Value,
                 LowDataMode = LowDataToggle.IsOn,
+                UseHtmlSnapshotMode = HtmlModeToggle.IsOn,
             };
             settings.Save();
             StatusText.Text = "Настройки сохранены.";

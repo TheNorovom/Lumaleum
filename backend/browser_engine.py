@@ -16,6 +16,7 @@ import threading
 import time
 from concurrent.futures import Future
 from pathlib import Path
+from urllib.parse import urlencode, urljoin
 
 VIEWPORT_WIDTH = 390
 VIEWPORT_HEIGHT = 844
@@ -33,6 +34,182 @@ ANTI_DETECT_SCRIPT = (
     "Object.defineProperty(navigator, 'languages', {get: () => ['ru-RU', 'ru', 'en-US', 'en']});"
     "Object.defineProperty(navigator, 'platform', {get: () => 'iPhone'});"
 )
+
+HTML_BRIDGE_SCRIPT = r"""
+(function () {
+    function notify(message) {
+        if (window.external && window.external.notify) {
+            window.external.notify(JSON.stringify(message));
+        }
+    }
+    function fieldsFor(form) {
+        var fields = [];
+        for (var i = 0; i < form.elements.length; i++) {
+            var field = form.elements[i];
+            if (!field.name) continue;
+            if ((field.type === 'checkbox' || field.type === 'radio') && !field.checked) continue;
+            fields.push({name: field.name, value: field.value});
+        }
+        return fields;
+    }
+    function notifyForm(form) {
+        notify({
+            type: 'form',
+            url: location.href,
+            action: form.action,
+            method: (form.method || 'get').toUpperCase(),
+            fields: fieldsFor(form)
+        });
+    }
+    function selectorFor(element) {
+        if (element.id) return '#' + element.id;
+        if (element.name) return element.tagName.toLowerCase() + '[name="' + element.name + '"]';
+        return element.tagName.toLowerCase();
+    }
+    document.addEventListener('submit', function (event) {
+        var form = event.target;
+        if (!form || form.tagName.toLowerCase() !== 'form') return;
+        event.preventDefault();
+        notifyForm(form);
+    }, false);
+    document.addEventListener('click', function (event) {
+        var element = event.target;
+        while (element && element !== document) {
+            if (element.tagName) {
+                var tag = element.tagName.toLowerCase();
+                if (tag === 'a' && element.getAttribute('href')) return;
+                if (element.form && element.type === 'submit') {
+                    event.preventDefault();
+                    notifyForm(element.form);
+                    return;
+                }
+                if (tag === 'button' || tag === 'input' ||
+                    element.getAttribute('role') === 'button' || element.hasAttribute('onclick')) {
+                    event.preventDefault();
+                    notify({
+                        type: 'click',
+                        url: location.href,
+                        selector: selectorFor(element),
+                        text: element.innerText || element.value || ''
+                    });
+                    return;
+                }
+            }
+            element = element.parentNode;
+        }
+    }, false);
+})();
+"""
+
+HTML_SNAPSHOT_SCRIPT = r"""([bridgeSource]) => {
+    var styleProps = [
+        'display', 'position', 'width', 'height', 'margin', 'padding',
+        'background-color', 'color', 'font-size', 'font-weight', 'font-family',
+        'border', 'border-radius', 'flex-direction', 'justify-content', 'align-items'
+    ];
+    var root = document.documentElement;
+    var clone = root.cloneNode(true);
+    var sourceNodes = [root].concat(Array.prototype.slice.call(root.querySelectorAll('*')));
+    var targetNodes = [clone].concat(Array.prototype.slice.call(clone.querySelectorAll('*')));
+    function absoluteUrl(value) {
+        if (!value) return '';
+        var anchor = document.createElement('a');
+        anchor.href = value;
+        return anchor.href;
+    }
+    function proxyUrl(value) {
+        return '/api/proxy?url=' + encodeURIComponent(value) + '&token=&low_data=0&inline=1';
+    }
+    function cssProxyUrls(value) {
+        if (!value || value === 'none') return value;
+        return value.replace(/url\((['"]?)(.*?)\1\)/g, function (match, quote, url) {
+            if (!url || url.indexOf('data:') === 0 || url.charAt(0) === '#') return match;
+            return 'url("' + proxyUrl(absoluteUrl(url)) + '")';
+        });
+    }
+    function addMargin(element, property, amount) {
+        if (!amount) return;
+        var current = parseFloat(element.style.getPropertyValue(property)) || 0;
+        element.style.setProperty(property, (current + amount) + 'px');
+    }
+    for (var i = 0; i < sourceNodes.length; i++) {
+        var source = sourceNodes[i];
+        var target = targetNodes[i];
+        if (!source || !target || !target.style) continue;
+        var computed = window.getComputedStyle(source);
+        for (var j = 0; j < styleProps.length; j++) {
+            var value = computed.getPropertyValue(styleProps[j]);
+            if (value) target.style.setProperty(styleProps[j], value);
+        }
+        var background = computed.getPropertyValue('background-image');
+        if (background) target.style.setProperty('background-image', cssProxyUrls(background));
+        if (computed.display.indexOf('flex') !== -1) {
+            var direction = computed.getPropertyValue('flex-direction');
+            var columnGap = parseFloat(computed.getPropertyValue('column-gap')) ||
+                parseFloat(computed.getPropertyValue('gap')) || 0;
+            var rowGap = parseFloat(computed.getPropertyValue('row-gap')) ||
+                parseFloat(computed.getPropertyValue('gap')) || 0;
+            var targetChildren = target.children;
+            for (var k = 0; k < targetChildren.length; k++) {
+                if (k === targetChildren.length - 1) continue;
+                if (direction.indexOf('column') === 0) {
+                    addMargin(targetChildren[k], 'margin-bottom', rowGap);
+                } else if (direction.indexOf('row-reverse') === 0) {
+                    addMargin(targetChildren[k], 'margin-left', columnGap);
+                } else {
+                    addMargin(targetChildren[k], 'margin-right', columnGap);
+                }
+            }
+        }
+    }
+    var scripts = clone.querySelectorAll('script,noscript');
+    for (i = scripts.length - 1; i >= 0; i--) {
+        scripts[i].parentNode.removeChild(scripts[i]);
+    }
+    var linked = clone.querySelectorAll('[href],[src],[action]');
+    for (i = 0; i < linked.length; i++) {
+        var element = linked[i];
+        if (element.hasAttribute('href')) {
+            element.setAttribute('href', absoluteUrl(element.getAttribute('href')));
+        }
+        if (element.hasAttribute('action')) {
+            element.setAttribute('action', absoluteUrl(element.getAttribute('action')));
+        }
+        if (element.hasAttribute('src')) {
+            var absolute = absoluteUrl(element.getAttribute('src'));
+            if (element.tagName.toLowerCase() === 'img' && absolute.indexOf('data:') !== 0) {
+                element.setAttribute('src', proxyUrl(absolute));
+            } else {
+                element.setAttribute('src', absolute);
+            }
+        }
+    }
+    for (i = 0; i < targetNodes.length; i++) {
+        var styled = targetNodes[i];
+        if (styled.style && styled.style.backgroundImage) {
+            styled.style.backgroundImage = cssProxyUrls(styled.style.backgroundImage);
+        }
+    }
+    var oldMeta = clone.querySelectorAll('meta[name="viewport"]');
+    for (i = oldMeta.length - 1; i >= 0; i--) {
+        oldMeta[i].parentNode.removeChild(oldMeta[i]);
+    }
+    var head = clone.querySelector('head');
+    if (!head) {
+        head = clone.ownerDocument.createElement('head');
+        clone.insertBefore(head, clone.firstChild);
+    }
+    var meta = clone.ownerDocument.createElement('meta');
+    meta.setAttribute('name', 'viewport');
+    meta.setAttribute('content', 'width=device-width, initial-scale=1.0');
+    head.insertBefore(meta, head.firstChild);
+    var bridge = clone.ownerDocument.createElement('script');
+    bridge.setAttribute('data-lumaleum-bridge', 'true');
+    bridge.textContent = bridgeSource;
+    head.appendChild(bridge);
+    var rendered = clone.outerHTML || document.documentElement.outerHTML;
+    return '<!DOCTYPE html>\n' + rendered;
+}"""
 
 BLOCKED_DOMAINS = {
     "doubleclick.net",
@@ -367,6 +544,17 @@ class BrowserEngine:
             return self._submit(self._execute_operation, "render", url, quality, True)
         return self._submit(self._execute_operation, "render", url, quality)
 
+    def render_html_snapshot(self, url, new_tab=False):
+        if new_tab:
+            return self._submit(self._execute_operation, "render_html_snapshot", url, True)
+        return self._submit(self._execute_operation, "render_html_snapshot", url)
+
+    def submit_form(self, url, action, method, fields):
+        return self._submit(self._execute_operation, "submit_form", url, action, method, fields)
+
+    def click_element(self, url, selector, text=""):
+        return self._submit(self._execute_operation, "click_element", url, selector, text)
+
     def poll_frame(self, url):
         return self._submit(self._poll_frame, url, touch=False)
 
@@ -384,6 +572,107 @@ class BrowserEngine:
 
     def forward(self, url):
         return self._submit(self._execute_operation, "forward", url)
+
+    def _render_html_snapshot(self, url, new_tab=False):
+        tab = self._get_or_create_tab(url, True) if new_tab else self._get_or_create_tab(url)
+        current_url = tab.page.url
+        if not current_url or current_url == "about:blank" or (
+            url != tab.url and url != current_url
+        ):
+            tab.navigating = True
+            try:
+                tab.page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            finally:
+                tab.navigating = False
+        tab.page.wait_for_timeout(1000)
+        tab.title = tab.page.title()
+        tab.touch()
+        html = tab.page.evaluate(HTML_SNAPSHOT_SCRIPT, [HTML_BRIDGE_SCRIPT])
+        return {"html": html, "title": tab.title, "url": tab.page.url}
+
+    def _submit_form(self, url, action, method, fields):
+        tab = self._get_or_create_tab(url)
+        current_url = tab.page.url or url
+        action_url = urljoin(current_url, action or current_url)
+        if isinstance(fields, dict):
+            pairs = list(fields.items())
+        else:
+            pairs = [(item.get("name", ""), item.get("value", "")) for item in (fields or [])]
+        field_items = [{"name": name, "value": value} for name, value in pairs]
+        tab.navigating = True
+        try:
+            if method.upper() == "GET":
+                query = urlencode(pairs)
+                target = action_url + (("&" if "?" in action_url else "?") + query if query else "")
+                tab.page.goto(target, wait_until="domcontentloaded", timeout=30000)
+            else:
+                try:
+                    tab.page.evaluate(
+                        """([action, fields]) => {
+                            var form = document.createElement('form');
+                            form.method = 'post';
+                            form.action = action;
+                            form.style.display = 'none';
+                            for (var i = 0; i < fields.length; i++) {
+                                var input = document.createElement('input');
+                                input.type = 'hidden';
+                                input.name = fields[i].name;
+                                input.value = fields[i].value;
+                                form.appendChild(input);
+                            }
+                            (document.body || document.documentElement).appendChild(form);
+                            HTMLFormElement.prototype.submit.call(form);
+                            return true;
+                        }""",
+                        [action_url, field_items],
+                    )
+                except Exception as exc:
+                    if not _is_execution_context_destroyed(exc):
+                        raise
+                try:
+                    tab.page.wait_for_timeout(1000)
+                except Exception as exc:
+                    if not _is_execution_context_destroyed(exc):
+                        raise
+        finally:
+            tab.navigating = False
+        tab.page.wait_for_timeout(500)
+        tab.title = tab.page.title()
+        tab.touch()
+        return {"action": "navigate", "url": tab.page.url}
+
+    def _click_element(self, url, selector, text=""):
+        tab = self._get_or_create_tab(url)
+        try:
+            result = tab.page.evaluate(
+                """([selector, text]) => {
+                    var element = null;
+                    try { element = document.querySelector(selector); } catch (e) {}
+                    if (!element && text) {
+                        var candidates = document.querySelectorAll('button, [role="button"], input[type="button"], input[type="submit"]');
+                        for (var i = 0; i < candidates.length; i++) {
+                            var value = candidates[i].innerText || candidates[i].value || '';
+                            if (value.indexOf(text) !== -1) { element = candidates[i]; break; }
+                        }
+                    }
+                    if (!element) return {action: 'error'};
+                    element.click();
+                    return {action: 'clicked'};
+                }""",
+                [selector, text],
+            )
+        except Exception as exc:
+            if not _is_execution_context_destroyed(exc):
+                raise
+            result = {"action": "clicked"}
+        try:
+            tab.page.wait_for_timeout(500)
+        except Exception as exc:
+            if not _is_execution_context_destroyed(exc):
+                raise
+        tab.touch()
+        result["url"] = tab.page.url
+        return result
 
     def _poll_frame(self, url):
         candidates = []

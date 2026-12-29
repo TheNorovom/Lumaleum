@@ -78,6 +78,15 @@ class BackendServerTests(unittest.TestCase):
             request.add_header(name, value)
         return urllib.request.urlopen(request, timeout=10)
 
+    def _post(self, path, payload):
+        request = urllib.request.Request(
+            self.base + path,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-Api-Token": self.token},
+            method="POST",
+        )
+        return urllib.request.urlopen(request, timeout=10)
+
     def test_health_is_open(self):
         with self._get("/api/health") as response:
             self.assertEqual(response.status, 200)
@@ -181,6 +190,56 @@ class BackendServerTests(unittest.TestCase):
                 self.assertEqual(response.status, 200)
                 self.assertEqual(response.read(), b"new-jpeg")
                 self.assertEqual(response.headers.get("ETag"), '"new-frame"')
+
+    def test_snapshot_returns_html_headers_and_localized_proxy(self):
+        with mock.patch.object(backend_server, "get_engine") as mock_engine:
+            mock_engine.return_value.render_html_snapshot.return_value = {
+                "html": '<html><body><img src="/api/proxy?url=image&amp;token=&amp;low_data=0"></body></html>',
+                "title": "Snapshot",
+                "url": "https://example.com/",
+            }
+            with self._get(
+                "/api/snapshot?url=https://example.com/&low_data=1&token=" + self.token
+            ) as response:
+                body = response.read().decode("utf-8")
+                self.assertEqual(response.status, 200)
+                self.assertTrue(response.headers.get("Content-Type").startswith("text/html"))
+                self.assertEqual(response.headers.get("X-Page-Url"), "https://example.com/")
+                self.assertIn(self.base + "/api/proxy?url=", body)
+                self.assertIn("token=" + self.token, body)
+                self.assertIn("low_data=1", body)
+                self.assertTrue(response.headers.get("X-Page-Title"))
+
+    def test_form_and_click_endpoints_delegate_to_engine(self):
+        fields = [{"name": "q", "value": "test"}]
+        with mock.patch.object(backend_server, "get_engine") as mock_engine:
+            mock_engine.return_value.submit_form.return_value = {
+                "action": "navigate", "url": "https://example.com/results"
+            }
+            mock_engine.return_value.click_element.return_value = {
+                "action": "clicked", "url": "https://example.com/"
+            }
+            with self._post(
+                "/api/form?token=" + self.token,
+                {
+                    "url": "https://example.com/",
+                    "action": "https://example.com/search",
+                    "method": "POST",
+                    "fields": fields,
+                },
+            ) as response:
+                self.assertEqual(json.loads(response.read().decode())["url"], "https://example.com/results")
+            with self._post(
+                "/api/click?token=" + self.token,
+                {"url": "https://example.com/", "selector": "#go", "text": "Go"},
+            ) as response:
+                self.assertEqual(json.loads(response.read().decode())["action"], "clicked")
+            mock_engine.return_value.submit_form.assert_called_once_with(
+                "https://example.com/", "https://example.com/search", "POST", fields
+            )
+            mock_engine.return_value.click_element.assert_called_once_with(
+                "https://example.com/", "#go", "Go"
+            )
 
     def test_back_and_forward_endpoints_return_current_url(self):
         with mock.patch.object(backend_server, "get_engine") as mock_engine:
@@ -286,6 +345,30 @@ class BrowserEngineTests(unittest.TestCase):
         self.assertIn("navigator, 'webdriver'", ANTI_DETECT_SCRIPT)
         self.assertIn("navigator, 'languages'", ANTI_DETECT_SCRIPT)
         self.assertIn("navigator, 'platform'", ANTI_DETECT_SCRIPT)
+
+    def test_html_snapshot_transcoder_contains_dom_compatibility_rules(self):
+        import inspect
+        from browser_engine import (
+            BrowserEngine,
+            HTML_BRIDGE_SCRIPT,
+            HTML_SNAPSHOT_SCRIPT,
+        )
+        source = (
+            inspect.getsource(BrowserEngine._render_html_snapshot)
+            + HTML_SNAPSHOT_SCRIPT
+            + HTML_BRIDGE_SCRIPT
+        )
+        for value in (
+            "document.documentElement.outerHTML",
+            "getComputedStyle",
+            "script,noscript",
+            "/api/proxy?url=",
+            "background-image",
+            "flex-direction",
+            "window.external.notify",
+            "width=device-width",
+        ):
+            self.assertIn(value, source)
 
     def test_tap_supports_contenteditable_and_stable_field_ids(self):
         import inspect
@@ -623,6 +706,29 @@ class BrowserEngineTapTests(unittest.TestCase):
         result = engine._tap("https://example.com", 10, 20)
         self.assertEqual(result, {"action": "clicked"})
         page.evaluate.assert_called_once()
+
+
+class BrowserEngineHtmlSnapshotTests(unittest.TestCase):
+    def test_snapshot_uses_dom_snapshot_and_current_tab(self):
+        from browser_engine import (
+            BrowserEngine,
+            HTML_BRIDGE_SCRIPT,
+            HTML_SNAPSHOT_SCRIPT,
+            Tab,
+        )
+        engine = BrowserEngine()
+        page = mock.Mock()
+        page.url = "https://example.com/"
+        page.title.return_value = "Example"
+        page.evaluate.return_value = "<html><body>snapshot</body></html>"
+        tab = Tab("tab", "https://example.com/", page)
+        engine._get_or_create_tab = mock.Mock(return_value=tab)
+        result = engine._render_html_snapshot("https://example.com/")
+        self.assertEqual(result["html"], "<html><body>snapshot</body></html>")
+        self.assertEqual(result["title"], "Example")
+        self.assertEqual(result["url"], "https://example.com/")
+        page.goto.assert_not_called()
+        page.evaluate.assert_called_once_with(HTML_SNAPSHOT_SCRIPT, [HTML_BRIDGE_SCRIPT])
 
 
 class BrowserEngineRenderTests(unittest.TestCase):

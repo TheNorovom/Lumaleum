@@ -9,6 +9,7 @@ namespace Lumaleum.Models
         private const string TokenKey = "ServerToken";
         private const string QualityKey = "CompressionQuality";
         private const string LowDataKey = "LowDataMode";
+        private const string HtmlModeKey = "UseHtmlSnapshotMode";
 
         public ServerSettings()
         {
@@ -17,6 +18,7 @@ namespace Lumaleum.Models
             Token = string.Empty;
             Quality = 70;
             LowDataMode = false;
+            UseHtmlSnapshotMode = true;
         }
 
         public string Host { get; set; }
@@ -24,6 +26,7 @@ namespace Lumaleum.Models
         public string Token { get; set; }
         public int Quality { get; set; }
         public bool LowDataMode { get; set; }
+        public bool UseHtmlSnapshotMode { get; set; }
 
         public string BaseAddress
         {
@@ -62,6 +65,10 @@ namespace Lumaleum.Models
             {
                 settings.LowDataMode = (bool)values[LowDataKey];
             }
+            if (values.ContainsKey(HtmlModeKey))
+            {
+                settings.UseHtmlSnapshotMode = (bool)values[HtmlModeKey];
+            }
             return settings;
         }
 
@@ -73,6 +80,7 @@ namespace Lumaleum.Models
             values[TokenKey] = Token ?? string.Empty;
             values[QualityKey] = Quality.ToString();
             values[LowDataKey] = LowDataMode;
+            values[HtmlModeKey] = UseHtmlSnapshotMode;
         }
     }
 }

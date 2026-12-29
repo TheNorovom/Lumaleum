@@ -9,6 +9,12 @@
       <RowDefinition Height="Auto" />
     </Grid.RowDefinitions>
 
+    <WebView x:Name="NativeWebView"
+             Grid.Row="0"
+             Visibility="Collapsed"
+             NavigationStarting="OnNativeNavigationStarting"
+             ScriptNotify="OnNativeScriptNotify" />
+
     <ScrollViewer x:Name="PageScroll"
                   Grid.Row="0"
                   HorizontalScrollMode="Disabled"
@@ -29,7 +35,8 @@
       </Grid>
     </ScrollViewer>
 
-    <StackPanel Grid.Row="0"
+    <StackPanel x:Name="ScrollControls"
+                Grid.Row="0"
                 Orientation="Vertical"
                 HorizontalAlignment="Right"
                 VerticalAlignment="Bottom"

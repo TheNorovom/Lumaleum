@@ -220,11 +220,28 @@ class ProjectTests(unittest.TestCase):
         self.assertIn("Debug|ARM = Debug|ARM", solution)
         self.assertIn("Release|ARM = Release|ARM", solution)
 
-    def test_no_webview_in_sources(self):
-        for path in (ROOT / "src").rglob("*"):
-            if path.suffix in {".cs", ".xaml"}:
-                content = path.read_text(encoding="utf-8")
-                self.assertNotIn("WebView", content, str(path))
+    def test_html_snapshot_mode_uses_native_webview(self):
+        xaml = (ROOT / "src/Lumaleum/BrowserPage.xaml").read_text(encoding="utf-8")
+        code = (ROOT / "src/Lumaleum/BrowserPage.xaml.cs").read_text(encoding="utf-8")
+        settings = (ROOT / "src/Lumaleum/Models/ServerSettings.cs").read_text(encoding="utf-8")
+        settings_xaml = (ROOT / "src/Lumaleum/SettingsPage.xaml").read_text(encoding="utf-8")
+        api_client = (ROOT / "src/Lumaleum/Services/BrowserApiClient.cs").read_text(encoding="utf-8")
+        self.assertIn('x:Name="NativeWebView"', xaml)
+        self.assertIn("NavigationStarting", xaml)
+        self.assertIn("ScriptNotify", xaml)
+        self.assertIn("PageScroll", xaml)
+        self.assertIn("PageImage", xaml)
+        self.assertIn("UseHtmlSnapshotMode", settings)
+        self.assertIn("UseHtmlSnapshotMode = true", settings)
+        self.assertIn("HtmlModeToggle", settings_xaml)
+        self.assertIn("RenderHtmlSnapshotAsync", code)
+        self.assertIn("NavigateToString", code)
+        self.assertIn("OnNativeNavigationStarting", code)
+        self.assertIn("OnNativeScriptNotify", code)
+        self.assertIn("/api/snapshot", api_client)
+        self.assertIn("RenderHtmlSnapshotAsync", api_client)
+        self.assertIn("/api/form", api_client)
+        self.assertIn("/api/click", api_client)
 
 
 if __name__ == "__main__":

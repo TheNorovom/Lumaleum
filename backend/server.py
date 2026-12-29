@@ -16,7 +16,7 @@ import os
 import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from browser_engine import BrowserError, get_engine
 
@@ -28,6 +28,32 @@ def _normalize_etag(value):
     if value.startswith("W/"):
         value = value[2:]
     return value.strip('"')
+
+
+def _localize_snapshot_html(html, base_url, token, low_data):
+    if base_url:
+        replacements = (
+            ('="/api/proxy?url=', '="' + base_url + '/api/proxy?url='),
+            ("='/api/proxy?url=", "='" + base_url + '/api/proxy?url='),
+            ('url("/api/proxy?url=', 'url("' + base_url + '/api/proxy?url='),
+            ('url(&quot;/api/proxy?url=', 'url(&quot;' + base_url + '/api/proxy?url='),
+            ("url('/api/proxy?url=", "url('" + base_url + "/api/proxy?url="),
+            ("url(&#39;/api/proxy?url=", "url(&#39;" + base_url + "/api/proxy?url="),
+            ('url(/api/proxy?url=', 'url(' + base_url + '/api/proxy?url='),
+        )
+        for old, new in replacements:
+            html = html.replace(old, new)
+    encoded_token = quote(token, safe="")
+    low_data_value = "1" if low_data else "0"
+    html = html.replace(
+        "&token=&low_data=0",
+        "&token=" + encoded_token + "&low_data=" + low_data_value,
+    )
+    html = html.replace(
+        "&amp;token=&amp;low_data=0",
+        "&amp;token=" + encoded_token + "&amp;low_data=" + low_data_value,
+    )
+    return html
 
 
 class BackendServer(ThreadingHTTPServer):
@@ -89,6 +115,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "service": "lumaleum-backend", "version": "1.0.0"})
             elif parsed.path == "/api/render":
                 self._handle_render(query)
+            elif parsed.path == "/api/snapshot":
+                self._handle_snapshot(query)
             elif parsed.path == "/api/tap":
                 self._handle_tap(query)
             elif parsed.path == "/api/scroll":
@@ -119,6 +147,10 @@ class RequestHandler(BaseHTTPRequestHandler):
         try:
             if parsed.path == "/api/type":
                 self._handle_type(query)
+            elif parsed.path == "/api/form":
+                self._handle_form()
+            elif parsed.path == "/api/click":
+                self._handle_click()
             else:
                 self._send_json(404, {"error": "not found"})
         except BrowserError as exc:
@@ -154,6 +186,36 @@ class RequestHandler(BaseHTTPRequestHandler):
             {"X-Page-Title": title_b64, "X-Page-Url": page_url},
         )
 
+    def _handle_snapshot(self, query):
+        url = query.get("url", [""])[0]
+        if not url:
+            self._send_json(400, {"error": "missing url"})
+            return
+        if not url.startswith(("http://", "https://")):
+            if "://" in url:
+                self._send_json(400, {"error": "invalid url scheme"})
+                return
+            if "." in url and " " not in url:
+                url = "https://" + url
+            else:
+                self._send_json(400, {"error": "invalid url"})
+                return
+        new_tab = query.get("new_tab", ["0"])[0] == "1"
+        low_data = query.get("low_data", ["0"])[0] == "1"
+        engine = get_engine()
+        result = engine.render_html_snapshot(url, True) if new_tab else engine.render_html_snapshot(url)
+        host = self.headers.get("Host", "")
+        base_url = "http://" + host if host else ""
+        html = _localize_snapshot_html(result["html"], base_url, self.server.token, low_data)
+        import base64
+        title_b64 = base64.b64encode(result["title"].encode("utf-8")).decode("ascii")
+        self._send_binary(
+            200,
+            html.encode("utf-8"),
+            "text/html; charset=utf-8",
+            {"X-Page-Title": title_b64, "X-Page-Url": result["url"]},
+        )
+
     def _handle_tap(self, query):
         url = query.get("url", [""])[0]
         x = int(query.get("x", ["0"])[0])
@@ -175,6 +237,38 @@ class RequestHandler(BaseHTTPRequestHandler):
         text = self.rfile.read(length).decode("utf-8") if length > 0 else ""
         engine = get_engine()
         result = engine.type_text(url, field, text)
+        self._send_json(200, result)
+
+    def _read_json_body(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
+        return json.loads(body)
+
+    def _handle_form(self):
+        payload = self._read_json_body()
+        url = payload.get("url", "")
+        if not url:
+            self._send_json(400, {"error": "missing url"})
+            return
+        result = get_engine().submit_form(
+            url,
+            payload.get("action", ""),
+            payload.get("method", "GET"),
+            payload.get("fields", []),
+        )
+        self._send_json(200, result)
+
+    def _handle_click(self):
+        payload = self._read_json_body()
+        url = payload.get("url", "")
+        if not url:
+            self._send_json(400, {"error": "missing url"})
+            return
+        result = get_engine().click_element(
+            url,
+            payload.get("selector", ""),
+            payload.get("text", ""),
+        )
         self._send_json(200, result)
 
     def _handle_scroll(self, query):
@@ -233,9 +327,10 @@ class RequestHandler(BaseHTTPRequestHandler):
             data = upstream.read()
             content_type = upstream.headers.get("Content-Type", "application/octet-stream")
             file_name = url.split("/")[-1] or "download.bin"
-            self._send_binary(200, data, content_type, {
-                "Content-Disposition": f'attachment; filename="{file_name}"',
-            })
+            headers = {}
+            if query.get("inline", ["0"])[0] != "1":
+                headers["Content-Disposition"] = f'attachment; filename="{file_name}"'
+            self._send_binary(200, data, content_type, headers)
         except Exception as exc:
             self._send_json(502, {"error": str(exc)})
 

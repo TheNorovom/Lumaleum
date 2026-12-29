@@ -44,6 +44,8 @@ python3 server.py --host 0.0.0.0 --port 8081
 
 - `GET /api/health` — проверка доступности без токена
 - `GET /api/status` — информация о сервере
+- `GET /api/snapshot?url=...` — HTML DOM-snapshot с inline styles и proxy images
+- `POST /api/form` и `POST /api/click` — server-side отправка форм и кликов
 - `GET /api/render?url=...&quality=70` — рендеринг страницы, возвращает JPEG-скриншот
   с заголовками `X-Page-Title` (base64) и `X-Page-Url`
 - `GET /api/tap?url=...&x=...&y=...` — симуляция тапа по координатам;

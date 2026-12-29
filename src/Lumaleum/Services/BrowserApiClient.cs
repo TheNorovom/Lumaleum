@@ -22,6 +22,13 @@ namespace Lumaleum.Services
         public bool HasMore { get; set; }
     }
 
+    public sealed class HtmlSnapshotResult
+    {
+        public string Html { get; set; }
+        public string Title { get; set; }
+        public string Url { get; set; }
+    }
+
     public sealed class TapResult
     {
         public string Action { get; set; }
@@ -99,6 +106,46 @@ namespace Lumaleum.Services
                 }
                 return result;
             }
+        }
+
+        public async Task<HtmlSnapshotResult> RenderHtmlSnapshotAsync(
+            string url, bool newTab = false, bool lowData = false)
+        {
+            var requestUrl = BuildUrl("/api/snapshot?url=" + Uri.EscapeDataString(url)
+                + (newTab ? "&new_tab=1" : "") + (lowData ? "&low_data=1" : ""));
+            using (var response = await _transport.GetAsync(requestUrl))
+            {
+                await EnsureSuccessAsync(response);
+                var result = new HtmlSnapshotResult
+                {
+                    Html = await response.Content.ReadAsStringAsync()
+                };
+                if (response.Headers.Contains("X-Page-Title"))
+                {
+                    result.Title = Encoding.UTF8.GetString(
+                        Convert.FromBase64String(string.Join("", response.Headers.GetValues("X-Page-Title"))));
+                }
+                if (response.Headers.Contains("X-Page-Url"))
+                {
+                    result.Url = string.Join("", response.Headers.GetValues("X-Page-Url"));
+                }
+                result.Html = LocalizeProxyUrls(result.Html);
+                return result;
+            }
+        }
+
+        private string LocalizeProxyUrls(string html)
+        {
+            if (string.IsNullOrEmpty(html)) return html;
+            var baseAddress = _settings.BaseAddress;
+            return html
+                .Replace("=\"/api/proxy?url=", "=\"" + baseAddress + "/api/proxy?url=")
+                .Replace("='/api/proxy?url=", "='" + baseAddress + "/api/proxy?url=")
+                .Replace("url(\"/api/proxy?url=", "url(\"" + baseAddress + "/api/proxy?url=")
+                .Replace("url(&quot;/api/proxy?url=", "url(&quot;" + baseAddress + "/api/proxy?url=")
+                .Replace("url('/api/proxy?url=", "url('" + baseAddress + "/api/proxy?url=")
+                .Replace("url(&#39;/api/proxy?url=", "url(&#39;" + baseAddress + "/api/proxy?url=")
+                .Replace("url(/api/proxy?url=", "url(" + baseAddress + "/api/proxy?url=");
         }
 
         public async Task<TapResult> TapAsync(string url, int x, int y)
@@ -185,6 +232,46 @@ namespace Lumaleum.Services
                 var obj = Windows.Data.Json.JsonObject.Parse(json);
                 return new NavigationResult
                 {
+                    Url = obj.ContainsKey("url") ? obj.GetNamedValue("url").GetString() : string.Empty
+                };
+            }
+        }
+
+        public async Task<NavigationResult> SubmitFormAsync(
+            string url, string action, string method, string fieldsJson)
+        {
+            var payload = new Windows.Data.Json.JsonObject();
+            payload.SetNamedValue("url", Windows.Data.Json.JsonValue.CreateStringValue(url));
+            payload.SetNamedValue("action", Windows.Data.Json.JsonValue.CreateStringValue(action ?? string.Empty));
+            payload.SetNamedValue("method", Windows.Data.Json.JsonValue.CreateStringValue(method ?? "GET"));
+            payload.SetNamedValue(
+                "fields",
+                Windows.Data.Json.JsonValue.Parse(string.IsNullOrWhiteSpace(fieldsJson) ? "[]" : fieldsJson));
+            return await PostNavigationAsync("/api/form", payload);
+        }
+
+        public async Task<NavigationResult> ClickElementAsync(
+            string url, string selector, string text)
+        {
+            var payload = new Windows.Data.Json.JsonObject();
+            payload.SetNamedValue("url", Windows.Data.Json.JsonValue.CreateStringValue(url));
+            payload.SetNamedValue("selector", Windows.Data.Json.JsonValue.CreateStringValue(selector ?? string.Empty));
+            payload.SetNamedValue("text", Windows.Data.Json.JsonValue.CreateStringValue(text ?? string.Empty));
+            return await PostNavigationAsync("/api/click", payload);
+        }
+
+        private async Task<NavigationResult> PostNavigationAsync(
+            string path, Windows.Data.Json.JsonObject payload)
+        {
+            var content = new StringContent(payload.Stringify(), Encoding.UTF8, "application/json");
+            using (var response = await _transport.PostAsync(BuildUrl(path), content))
+            {
+                await EnsureSuccessAsync(response);
+                var obj = Windows.Data.Json.JsonObject.Parse(
+                    await response.Content.ReadAsStringAsync());
+                return new NavigationResult
+                {
+                    Action = obj.ContainsKey("action") ? obj.GetNamedValue("action").GetString() : string.Empty,
                     Url = obj.ContainsKey("url") ? obj.GetNamedValue("url").GetString() : string.Empty
                 };
             }
@@ -283,6 +370,7 @@ namespace Lumaleum.Services
 
     public sealed class NavigationResult
     {
+        public string Action { get; set; }
         public string Url { get; set; }
     }
 

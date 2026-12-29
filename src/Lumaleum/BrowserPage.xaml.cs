@@ -14,9 +14,11 @@ namespace Lumaleum
     public sealed partial class BrowserPage : Page
     {
         private BrowserApiClient _api;
+        private ServerSettings _settings;
         private TabItem _currentTab;
         private string _currentField;
         private bool _isNavigating;
+        private bool _useHtmlSnapshotMode;
         private DispatcherTimer _pollTimer;
         private string _lastEtag = string.Empty;
         private bool _pollInProgress;
@@ -30,11 +32,22 @@ namespace Lumaleum
             _pollTimer = new DispatcherTimer();
             _pollTimer.Interval = System.TimeSpan.FromSeconds(2);
             _pollTimer.Tick += OnPollTick;
+            NativeWebView.AllowScriptNotify = true;
         }
 
         private void LoadSettings()
         {
-            _api = new BrowserApiClient(ServerSettings.Load());
+            _settings = ServerSettings.Load();
+            _api = new BrowserApiClient(_settings);
+            _useHtmlSnapshotMode = _settings.UseHtmlSnapshotMode;
+            ApplyDisplayMode();
+        }
+
+        private void ApplyDisplayMode()
+        {
+            NativeWebView.Visibility = _useHtmlSnapshotMode ? Visibility.Visible : Visibility.Collapsed;
+            PageScroll.Visibility = _useHtmlSnapshotMode ? Visibility.Collapsed : Visibility.Visible;
+            ScrollControls.Visibility = _useHtmlSnapshotMode ? Visibility.Collapsed : Visibility.Visible;
         }
 
         protected override async void OnNavigatedTo(NavigationEventArgs e)
@@ -50,8 +63,16 @@ namespace Lumaleum
             }
             else
             {
-                LoadingText.Text = "Введите адрес в строке выше";
-                LoadingText.Visibility = Visibility.Visible;
+                if (_useHtmlSnapshotMode)
+                {
+                    StatusText.Text = "Введите адрес в строке выше";
+                    StatusText.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    LoadingText.Text = "Введите адрес в строке выше";
+                    LoadingText.Visibility = Visibility.Visible;
+                }
             }
             StartPollingIfPossible();
         }
@@ -204,14 +225,14 @@ namespace Lumaleum
 
         private bool CanPoll()
         {
-            return _pageActive && !_isNavigating && !_isInteracting && !_pollInProgress
+            return _pageActive && !_useHtmlSnapshotMode && !_isNavigating && !_isInteracting && !_pollInProgress
                 && _currentTab != null && !string.IsNullOrEmpty(_currentTab.Url)
                 && InputPanel.Visibility == Visibility.Collapsed;
         }
 
         private void StartPollingIfPossible()
         {
-            if (_pageActive && !_isNavigating && !_isInteracting
+            if (_pageActive && !_useHtmlSnapshotMode && !_isNavigating && !_isInteracting
                 && _currentTab != null && !string.IsNullOrEmpty(_currentTab.Url)
                 && InputPanel.Visibility == Visibility.Collapsed)
             {
@@ -284,6 +305,11 @@ namespace Lumaleum
         private async Task RenderPageAsync(string url, bool newTab = false)
         {
             LoadSettings();
+            if (_useHtmlSnapshotMode)
+            {
+                await RenderHtmlPageAsync(url, newTab);
+                return;
+            }
             var settings = ServerSettings.Load();
             LoadingText.Text = "Загрузка…";
             LoadingText.Visibility = Visibility.Visible;
@@ -314,6 +340,111 @@ namespace Lumaleum
             }
         }
 
+        private async Task RenderHtmlPageAsync(string url, bool newTab)
+        {
+            StatusText.Text = "Загрузка…";
+            StatusText.Visibility = Visibility.Visible;
+            try
+            {
+                var result = await _api.RenderHtmlSnapshotAsync(url, newTab, _settings.LowDataMode);
+                if (result == null || string.IsNullOrEmpty(result.Html))
+                {
+                    StatusText.Text = "Пустой ответ сервера";
+                    StatusText.Visibility = Visibility.Visible;
+                    return;
+                }
+                if (_currentTab != null)
+                {
+                    if (!string.IsNullOrEmpty(result.Url)) _currentTab.Url = result.Url;
+                    if (!string.IsNullOrEmpty(result.Title)) _currentTab.Title = result.Title;
+                }
+                NativeWebView.NavigateToString(result.Html);
+                StatusText.Visibility = Visibility.Collapsed;
+                UpdateMainPageAddress();
+            }
+            catch (Exception ex)
+            {
+                StatusText.Text = "Ошибка: " + DescribeError(ex);
+                StatusText.Visibility = Visibility.Visible;
+            }
+        }
+
+        private async void OnNativeNavigationStarting(
+            WebView sender, WebViewNavigationStartingEventArgs args)
+        {
+            if (!_useHtmlSnapshotMode || args.Uri == null) return;
+            var url = args.Uri.AbsoluteUri;
+            if (url.StartsWith("about:blank")) return;
+            args.Cancel = true;
+            if (!string.IsNullOrEmpty(url)) await NavigateAsync(url);
+        }
+
+        private async void OnNativeScriptNotify(WebView sender, WebViewScriptNotifyEventArgs args)
+        {
+            if (!_useHtmlSnapshotMode || _isInteracting || _currentTab == null) return;
+            _pollTimer.Stop();
+            _isInteracting = true;
+            try
+            {
+                var message = Windows.Data.Json.JsonObject.Parse(args.Value);
+                var type = message.ContainsKey("type") ? message.GetNamedValue("type").GetString() : string.Empty;
+                NavigationResult result;
+                if (type == "form")
+                {
+                    result = await _api.SubmitFormAsync(
+                        _currentTab.Url,
+                        message.ContainsKey("action") ? message.GetNamedValue("action").GetString() : string.Empty,
+                        message.ContainsKey("method") ? message.GetNamedValue("method").GetString() : "GET",
+                        message.ContainsKey("fields") ? message.GetNamedValue("fields").Stringify() : "[]");
+                }
+                else if (type == "click")
+                {
+                    result = await _api.ClickElementAsync(
+                        _currentTab.Url,
+                        message.ContainsKey("selector") ? message.GetNamedValue("selector").GetString() : string.Empty,
+                        message.ContainsKey("text") ? message.GetNamedValue("text").GetString() : string.Empty);
+                }
+                else
+                {
+                    return;
+                }
+                await CompleteNativeNavigation(result);
+            }
+            catch (Exception ex)
+            {
+                StatusText.Text = "Ошибка: " + DescribeError(ex);
+                StatusText.Visibility = Visibility.Visible;
+            }
+            finally
+            {
+                _isInteracting = false;
+                StartPollingIfPossible();
+            }
+        }
+
+        private async Task CompleteNativeNavigation(NavigationResult result)
+        {
+            if (result == null) return;
+            if (result.Action == "error")
+            {
+                StatusText.Text = "Элемент не найден";
+                StatusText.Visibility = Visibility.Visible;
+                return;
+            }
+            if (string.IsNullOrEmpty(result.Url))
+            {
+                await RefreshAsync();
+                return;
+            }
+            if (_currentTab != null)
+            {
+                _currentTab.Url = result.Url;
+                _currentTab.LastVisited = DateTime.Now;
+            }
+            await RenderPageAsync(result.Url);
+            UpdateMainPageAddress();
+        }
+
         private async void OnScrollUpClick(object sender, RoutedEventArgs e)
         {
             await ScrollPageAsync(-400);
@@ -326,7 +457,7 @@ namespace Lumaleum
 
         private async Task ScrollPageAsync(int deltaY)
         {
-            if (_isNavigating || _currentTab == null || string.IsNullOrEmpty(_currentTab.Url))
+            if (_useHtmlSnapshotMode || _isNavigating || _currentTab == null || string.IsNullOrEmpty(_currentTab.Url))
             {
                 return;
             }
@@ -357,7 +488,7 @@ namespace Lumaleum
 
         private async void OnPageTapped(object sender, Windows.UI.Xaml.Input.TappedRoutedEventArgs e)
         {
-            if (_isNavigating || _isInteracting || _currentTab == null || string.IsNullOrEmpty(_currentTab.Url))
+            if (_useHtmlSnapshotMode || _isNavigating || _isInteracting || _currentTab == null || string.IsNullOrEmpty(_currentTab.Url))
             {
                 return;
             }
