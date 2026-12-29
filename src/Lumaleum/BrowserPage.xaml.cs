@@ -32,7 +32,6 @@ namespace Lumaleum
             _pollTimer = new DispatcherTimer();
             _pollTimer.Interval = System.TimeSpan.FromSeconds(2);
             _pollTimer.Tick += OnPollTick;
-            NativeWebView.AllowScriptNotify = true;
         }
 
         private void LoadSettings()
