@@ -181,6 +181,7 @@ MemoryMax=500M
   возвращает JSON с действием (`input`, `navigate`, `download`, `clicked`);
 - `POST /api/type?url=...&field=...` — ввод текста в поле;
 - `GET /api/scroll?url=...&dy=...` — прокрутка → новый скриншот;
+- `GET /api/poll?url=...` — лёгкий polling с `ETag`/`If-None-Match`; неизменный кадр возвращает `304`;
 - `GET /api/back?url=...` и `GET /api/forward?url=...` — навигация по истории WebKit → актуальный `page.url`;
 - `GET /api/proxy?url=...` — проксирование файлов для скачивания.
 

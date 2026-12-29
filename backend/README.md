@@ -50,6 +50,7 @@ python3 server.py --host 0.0.0.0 --port 8081
   возвращает JSON с действием: `input`, `navigate`, `download`, `clicked`, `none`
 - `POST /api/type?url=...&field=...` — ввод текста в поле (тело — plain text)
 - `GET /api/scroll?url=...&dy=...` — прокрутка страницы, возвращает новый скриншот
+- `GET /api/poll?url=...` — JPEG-кадр с `ETag`; совпадение `If-None-Match` возвращает пустой `304`
 - `GET /api/back?url=...` и `GET /api/forward?url=...` — история WebKit, возвращают актуальный `page.url`
 - `GET /api/proxy?url=...` — проксирование файлов для скачивания
 

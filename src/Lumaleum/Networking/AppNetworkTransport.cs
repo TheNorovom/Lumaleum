@@ -19,6 +19,18 @@ namespace Lumaleum.Networking
             return Client.GetAsync(url);
         }
 
+        public async Task<HttpResponseMessage> GetAsync(string url, string ifNoneMatch)
+        {
+            using (var request = new HttpRequestMessage(HttpMethod.Get, url))
+            {
+                if (!string.IsNullOrEmpty(ifNoneMatch))
+                {
+                    request.Headers.TryAddWithoutValidation("If-None-Match", ifNoneMatch);
+                }
+                return await Client.SendAsync(request);
+            }
+        }
+
         public Task<HttpResponseMessage> PostAsync(string url, HttpContent content)
         {
             return Client.PostAsync(url, content);

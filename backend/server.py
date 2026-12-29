@@ -23,6 +23,13 @@ from browser_engine import BrowserError, get_engine
 TOKEN_PATH = Path.home() / ".config" / "lumaleum" / "token.txt"
 
 
+def _normalize_etag(value):
+    value = value.strip()
+    if value.startswith("W/"):
+        value = value[2:]
+    return value.strip('"')
+
+
 class BackendServer(ThreadingHTTPServer):
     daemon_threads = True
 
@@ -54,6 +61,13 @@ class RequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _send_empty(self, status, extra_headers=None):
+        self.send_response(status)
+        self.send_header("Content-Length", "0")
+        for name, value in (extra_headers or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+
     def _authorized(self, query):
         token = self.headers.get("X-Api-Token") or query.get("token", [""])[0]
         return hmac.compare_digest(token, self.server.token)
@@ -79,6 +93,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._handle_tap(query)
             elif parsed.path == "/api/scroll":
                 self._handle_scroll(query)
+            elif parsed.path == "/api/poll":
+                self._handle_poll(query)
             elif parsed.path == "/api/back":
                 self._handle_history(query, False)
             elif parsed.path == "/api/forward":
@@ -170,6 +186,31 @@ class RequestHandler(BaseHTTPRequestHandler):
         engine = get_engine()
         result = engine.scroll(url, dy)
         self._send_binary(200, result["screenshot"], "image/jpeg")
+
+    def _handle_poll(self, query):
+        url = query.get("url", [""])[0]
+        if not url:
+            self._send_json(400, {"error": "missing url"})
+            return
+        result = get_engine().poll_frame(url)
+        if not result:
+            self._send_empty(204)
+            return
+        etag = result["etag"]
+        normalized_etag = _normalize_etag(etag)
+        candidates = [
+            _normalize_etag(value)
+            for value in self.headers.get("If-None-Match", "").split(",")
+        ]
+        if normalized_etag in candidates or "*" in candidates:
+            self._send_empty(304, {"ETag": etag})
+            return
+        self._send_binary(
+            200,
+            result["screenshot"],
+            "image/jpeg",
+            {"ETag": etag, "X-Page-Url": result.get("url", "")},
+        )
 
     def _handle_history(self, query, forward):
         url = query.get("url", [""])[0]

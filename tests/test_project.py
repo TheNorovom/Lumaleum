@@ -155,6 +155,26 @@ class ProjectTests(unittest.TestCase):
         self.assertIn("_currentTab.Url = result.Url", browser_page)
         self.assertIn("UpdateAddressBar()", main_page)
 
+    def test_background_polling_is_wired(self):
+        browser_page = (ROOT / "src/Lumaleum/BrowserPage.xaml.cs").read_text(encoding="utf-8")
+        api_client = (ROOT / "src/Lumaleum/Services/BrowserApiClient.cs").read_text(encoding="utf-8")
+        transport = (ROOT / "src/Lumaleum/Networking/AppNetworkTransport.cs").read_text(encoding="utf-8")
+        for value in (
+            "DispatcherTimer",
+            "System.TimeSpan.FromSeconds(2)",
+            "OnPollTick",
+            "OnNavigatedFrom",
+            "_pollTimer.Stop()",
+            "PollFrameAsync",
+            "SetScreenshotAsync(result.Screenshot, false)",
+            "InputPanel.Visibility",
+            "result.NotModified",
+        ):
+            self.assertIn(value, browser_page)
+        self.assertIn("/api/poll", api_client)
+        self.assertIn("If-None-Match", transport)
+        self.assertIn("class PollResult", api_client)
+
     def test_release_service_and_changelog(self):
         service = (ROOT / "lumaleum.service").read_text(encoding="utf-8")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")

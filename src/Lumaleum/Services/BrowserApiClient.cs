@@ -138,6 +138,34 @@ namespace Lumaleum.Services
             }
         }
 
+        public async Task<PollResult> PollFrameAsync(string url, string lastEtag)
+        {
+            var requestUrl = BuildUrl("/api/poll?url=" + Uri.EscapeDataString(url));
+            using (var response = await _transport.GetAsync(requestUrl, lastEtag))
+            {
+                if (response.StatusCode == HttpStatusCode.NotModified
+                    || response.StatusCode == HttpStatusCode.NoContent)
+                {
+                    return new PollResult { NotModified = true, ETag = lastEtag };
+                }
+                await EnsureSuccessAsync(response);
+                var result = new PollResult
+                {
+                    Screenshot = await response.Content.ReadAsByteArrayAsync(),
+                    ETag = lastEtag
+                };
+                if (response.Headers.Contains("ETag"))
+                {
+                    result.ETag = string.Join("", response.Headers.GetValues("ETag"));
+                }
+                if (response.Headers.Contains("X-Page-Url"))
+                {
+                    result.Url = string.Join("", response.Headers.GetValues("X-Page-Url"));
+                }
+                return result;
+            }
+        }
+
         public async Task<NavigationResult> GoBackAsync(string url)
         {
             return await GetNavigationResult("/api/back?url=" + Uri.EscapeDataString(url));
@@ -243,6 +271,14 @@ namespace Lumaleum.Services
             }
             return result;
         }
+    }
+
+    public sealed class PollResult
+    {
+        public bool NotModified { get; set; }
+        public byte[] Screenshot { get; set; }
+        public string ETag { get; set; }
+        public string Url { get; set; }
     }
 
     public sealed class NavigationResult

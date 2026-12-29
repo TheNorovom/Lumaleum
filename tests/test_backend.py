@@ -150,6 +150,38 @@ class BackendServerTests(unittest.TestCase):
                 self.assertEqual(response.status, 200)
             mock_engine.return_value.render.assert_called_once_with("https://example.com/", 70, True)
 
+    def test_poll_returns_304_for_matching_etag(self):
+        etag = '"same-frame"'
+        with mock.patch.object(backend_server, "get_engine") as mock_engine:
+            mock_engine.return_value.poll_frame.return_value = {
+                "screenshot": b"same-jpeg",
+                "etag": etag,
+                "url": "https://example.com/",
+            }
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self._get(
+                    "/api/poll?url=https://example.com/&token=" + self.token,
+                    headers={"If-None-Match": etag},
+                )
+            self.assertEqual(ctx.exception.code, 304)
+            self.assertEqual(ctx.exception.read(), b"")
+            self.assertEqual(ctx.exception.headers.get("ETag"), etag)
+
+    def test_poll_returns_new_jpeg_and_etag_when_frame_changes(self):
+        with mock.patch.object(backend_server, "get_engine") as mock_engine:
+            mock_engine.return_value.poll_frame.return_value = {
+                "screenshot": b"new-jpeg",
+                "etag": '"new-frame"',
+                "url": "https://example.com/",
+            }
+            with self._get(
+                "/api/poll?url=https://example.com/&token=" + self.token,
+                headers={"If-None-Match": '"old-frame"'},
+            ) as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.read(), b"new-jpeg")
+                self.assertEqual(response.headers.get("ETag"), '"new-frame"')
+
     def test_back_and_forward_endpoints_return_current_url(self):
         with mock.patch.object(backend_server, "get_engine") as mock_engine:
             mock_engine.return_value.back.return_value = {"url": "https://example.com/previous"}
@@ -314,6 +346,63 @@ class BrowserEngineTabTests(unittest.TestCase):
         second = engine._get_or_create_tab("https://example.com/c", True)
         self.assertIsNot(second, first)
         self.assertEqual(context.new_page.call_count, 2)
+
+
+class BrowserEnginePollTests(unittest.TestCase):
+    def test_poll_frame_hashes_jpeg_without_touching_idle_timer(self):
+        import hashlib
+        from browser_engine import BrowserEngine, Tab
+        engine = BrowserEngine()
+        engine._last_request_at = 123.0
+        page = mock.Mock()
+        page.url = "https://example.com/"
+        page.screenshot.return_value = b"jpeg-frame"
+        tab = Tab("tab", "https://example.com/", page)
+        engine._tabs[tab.id] = tab
+        result = engine._poll_frame("https://example.com/")
+        self.assertEqual(result["screenshot"], b"jpeg-frame")
+        self.assertEqual(
+            result["etag"],
+            '"' + hashlib.sha256(b"jpeg-frame").hexdigest() + '"',
+        )
+        self.assertEqual(engine._last_request_at, 123.0)
+        page.screenshot.assert_called_once_with(
+            type="jpeg",
+            quality=70,
+            full_page=False,
+            animations="disabled",
+            timeout=10000,
+        )
+
+    def test_poll_frame_skips_navigating_tab(self):
+        from browser_engine import BrowserEngine, Tab
+        engine = BrowserEngine()
+        page = mock.Mock()
+        page.url = "https://example.com/"
+        tab = Tab("tab", "https://example.com/", page)
+        tab.navigating = True
+        engine._tabs[tab.id] = tab
+        self.assertIsNone(engine._poll_frame("https://example.com/"))
+        page.screenshot.assert_not_called()
+
+    def test_public_poll_uses_non_touching_submission(self):
+        from browser_engine import BrowserEngine
+        engine = BrowserEngine()
+        engine._submit = mock.Mock(return_value=None)
+        engine.poll_frame("https://example.com/")
+        self.assertFalse(engine._submit.call_args[1]["touch"])
+
+    def test_non_touch_submission_preserves_idle_timestamp(self):
+        import time
+        from browser_engine import BrowserEngine
+        engine = BrowserEngine()
+        engine._last_request_at = time.time() - 100
+        before = engine._last_request_at
+        try:
+            self.assertEqual(engine._submit(lambda: "ok", touch=False), "ok")
+            self.assertEqual(engine._last_request_at, before)
+        finally:
+            engine.close_all()
 
 
 class BrowserEngineRoutingTests(unittest.TestCase):

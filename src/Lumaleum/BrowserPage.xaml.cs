@@ -17,11 +17,19 @@ namespace Lumaleum
         private TabItem _currentTab;
         private string _currentField;
         private bool _isNavigating;
+        private DispatcherTimer _pollTimer;
+        private string _lastEtag = string.Empty;
+        private bool _pollInProgress;
+        private bool _isInteracting;
+        private bool _pageActive;
 
         public BrowserPage()
         {
             this.InitializeComponent();
             LoadSettings();
+            _pollTimer = new DispatcherTimer();
+            _pollTimer.Interval = System.TimeSpan.FromSeconds(2);
+            _pollTimer.Tick += OnPollTick;
         }
 
         private void LoadSettings()
@@ -31,6 +39,9 @@ namespace Lumaleum
 
         protected override async void OnNavigatedTo(NavigationEventArgs e)
         {
+            _pageActive = true;
+            _lastEtag = string.Empty;
+            _pollTimer.Stop();
             LoadSettings();
             _currentTab = TabManager.Current.GetActiveTab();
             if (_currentTab != null && !string.IsNullOrEmpty(_currentTab.Url))
@@ -42,6 +53,14 @@ namespace Lumaleum
                 LoadingText.Text = "Введите адрес в строке выше";
                 LoadingText.Visibility = Visibility.Visible;
             }
+            StartPollingIfPossible();
+        }
+
+        protected override void OnNavigatedFrom(NavigationEventArgs e)
+        {
+            _pageActive = false;
+            _pollTimer.Stop();
+            base.OnNavigatedFrom(e);
         }
 
         public async Task NavigateAsync(string input)
@@ -90,6 +109,7 @@ namespace Lumaleum
             {
                 return;
             }
+            _pollTimer.Stop();
             StatusText.Text = string.Empty;
             StatusText.Visibility = Visibility.Collapsed;
             _isNavigating = true;
@@ -115,6 +135,7 @@ namespace Lumaleum
             finally
             {
                 _isNavigating = false;
+                StartPollingIfPossible();
             }
         }
 
@@ -159,7 +180,7 @@ namespace Lumaleum
             return ex.Message;
         }
 
-        private async Task SetScreenshotAsync(byte[] screenshot)
+        private async Task SetScreenshotAsync(byte[] screenshot, bool showLoading = true)
         {
             using (var stream = new InMemoryRandomAccessStream())
             {
@@ -175,7 +196,68 @@ namespace Lumaleum
                 PageImage.Source = bitmap;
             }
             PageImage.Visibility = Visibility.Visible;
-            LoadingText.Visibility = Visibility.Collapsed;
+            if (showLoading)
+            {
+                LoadingText.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        private bool CanPoll()
+        {
+            return _pageActive && !_isNavigating && !_isInteracting && !_pollInProgress
+                && _currentTab != null && !string.IsNullOrEmpty(_currentTab.Url)
+                && InputPanel.Visibility == Visibility.Collapsed;
+        }
+
+        private void StartPollingIfPossible()
+        {
+            if (_pageActive && !_isNavigating && !_isInteracting
+                && _currentTab != null && !string.IsNullOrEmpty(_currentTab.Url)
+                && InputPanel.Visibility == Visibility.Collapsed)
+            {
+                _pollTimer.Start();
+            }
+        }
+
+        private async void OnPollTick(object sender, object e)
+        {
+            if (!CanPoll())
+            {
+                return;
+            }
+            var pollUrl = _currentTab.Url;
+            _pollInProgress = true;
+            try
+            {
+                var result = await _api.PollFrameAsync(pollUrl, _lastEtag);
+                if (!_pageActive || _isNavigating || _isInteracting
+                    || InputPanel.Visibility != Visibility.Collapsed
+                    || _currentTab == null || _currentTab.Url != pollUrl
+                    || result == null || result.NotModified)
+                {
+                    return;
+                }
+                if (result.Screenshot != null && result.Screenshot.Length > 0)
+                {
+                    await SetScreenshotAsync(result.Screenshot, false);
+                    if (!string.IsNullOrEmpty(result.ETag))
+                    {
+                        _lastEtag = result.ETag;
+                    }
+                    if (!string.IsNullOrEmpty(result.Url) && _currentTab.Url != result.Url)
+                    {
+                        _currentTab.Url = result.Url;
+                        UpdateMainPageAddress();
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+            finally
+            {
+                _pollInProgress = false;
+            }
         }
 
         private async Task RenderAsync(string url, bool newTab = false)
@@ -186,6 +268,7 @@ namespace Lumaleum
             {
                 return;
             }
+            _pollTimer.Stop();
             _isNavigating = true;
             try
             {
@@ -194,6 +277,7 @@ namespace Lumaleum
             finally
             {
                 _isNavigating = false;
+                StartPollingIfPossible();
             }
         }
 
@@ -211,6 +295,7 @@ namespace Lumaleum
                 if (result.Screenshot != null && result.Screenshot.Length > 0)
                 {
                     await SetScreenshotAsync(result.Screenshot);
+                    _lastEtag = string.Empty;
                     if (_currentTab != null && !string.IsNullOrEmpty(result.Title))
                     {
                         _currentTab.Title = result.Title;
@@ -245,6 +330,7 @@ namespace Lumaleum
             {
                 return;
             }
+            _pollTimer.Stop();
             _isNavigating = true;
             try
             {
@@ -253,6 +339,7 @@ namespace Lumaleum
                 if (result != null && result.Screenshot != null && result.Screenshot.Length > 0)
                 {
                     await SetScreenshotAsync(result.Screenshot);
+                    _lastEtag = string.Empty;
                     StatusText.Visibility = Visibility.Collapsed;
                 }
             }
@@ -264,18 +351,21 @@ namespace Lumaleum
             finally
             {
                 _isNavigating = false;
+                StartPollingIfPossible();
             }
         }
 
         private async void OnPageTapped(object sender, Windows.UI.Xaml.Input.TappedRoutedEventArgs e)
         {
-            if (_isNavigating || _currentTab == null || string.IsNullOrEmpty(_currentTab.Url))
+            if (_isNavigating || _isInteracting || _currentTab == null || string.IsNullOrEmpty(_currentTab.Url))
             {
                 return;
             }
+            _pollTimer.Stop();
             var position = e.GetPosition(PageImage);
             var x = (int)(position.X / PageImage.ActualWidth * 390);
             var y = (int)(position.Y / PageImage.ActualHeight * 844);
+            _isInteracting = true;
             try
             {
                 LoadSettings();
@@ -321,6 +411,11 @@ namespace Lumaleum
                 StatusText.Text = "Ошибка: " + DescribeError(ex);
                 StatusText.Visibility = Visibility.Visible;
             }
+            finally
+            {
+                _isInteracting = false;
+                StartPollingIfPossible();
+            }
         }
 
         private void OnInputCancel(object sender, RoutedEventArgs e)
@@ -328,6 +423,7 @@ namespace Lumaleum
             InputPanel.Visibility = Visibility.Collapsed;
             InputBox.Text = string.Empty;
             _currentField = string.Empty;
+            StartPollingIfPossible();
         }
 
         private async void OnInputSubmit(object sender, RoutedEventArgs e)
@@ -335,10 +431,12 @@ namespace Lumaleum
             var text = InputBox.Text;
             InputPanel.Visibility = Visibility.Collapsed;
             InputBox.Text = string.Empty;
-            if (_currentTab == null || string.IsNullOrEmpty(_currentField))
+            if (_isInteracting || _currentTab == null || string.IsNullOrEmpty(_currentField))
             {
                 return;
             }
+            _pollTimer.Stop();
+            _isInteracting = true;
             try
             {
                 LoadSettings();
@@ -363,6 +461,11 @@ namespace Lumaleum
             {
                 StatusText.Text = "Ошибка: " + DescribeError(ex);
                 StatusText.Visibility = Visibility.Visible;
+            }
+            finally
+            {
+                _isInteracting = false;
+                StartPollingIfPossible();
             }
         }
     }

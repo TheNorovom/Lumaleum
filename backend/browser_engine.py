@@ -110,6 +110,7 @@ class Tab:
         self.created_at = time.time()
         self.last_active = time.time()
         self.title = ""
+        self.navigating = False
 
     def touch(self):
         self.last_active = time.time()
@@ -161,10 +162,13 @@ class BrowserEngine:
                 except queue.Empty:
                     self._shutdown_if_idle()
                     continue
+                touch = True
                 try:
                     if item is None:
                         return
-                    future, callback, args = item
+                    future, callback, args = item[:3]
+                    if len(item) > 3:
+                        touch = item[3]
                     if not future.set_running_or_notify_cancel():
                         continue
                     try:
@@ -175,15 +179,18 @@ class BrowserEngine:
                         future.set_result(result)
                 finally:
                     task_queue.task_done()
-                    self._last_request_at = time.time()
+                    if touch:
+                        self._last_request_at = time.time()
+                    self._shutdown_if_idle()
         finally:
             self._shutdown_playwright()
 
-    def _submit(self, callback, *args):
+    def _submit(self, callback, *args, touch=True):
         _, task_queue = self._ensure_worker()
-        self._last_request_at = time.time()
+        if touch:
+            self._last_request_at = time.time()
         future = Future()
-        task_queue.put((future, callback, args))
+        task_queue.put((future, callback, args, touch))
         try:
             return future.result()
         except BrowserError:
@@ -360,6 +367,9 @@ class BrowserEngine:
             return self._submit(self._execute_operation, "render", url, quality, True)
         return self._submit(self._execute_operation, "render", url, quality)
 
+    def poll_frame(self, url):
+        return self._submit(self._poll_frame, url, touch=False)
+
     def tap(self, url, x, y):
         return self._submit(self._execute_operation, "tap", url, x, y)
 
@@ -375,13 +385,41 @@ class BrowserEngine:
     def forward(self, url):
         return self._submit(self._execute_operation, "forward", url)
 
+    def _poll_frame(self, url):
+        candidates = []
+        for tab in self._tabs.values():
+            if tab.is_expired() or getattr(tab, "navigating", False):
+                continue
+            try:
+                current_url = tab.page.url
+            except Exception:
+                continue
+            if tab.url == url or current_url == url:
+                candidates.append(tab)
+        if not candidates:
+            return None
+        tab = max(candidates, key=lambda t: t.last_active)
+        screenshot = tab.page.screenshot(
+            type="jpeg",
+            quality=70,
+            full_page=False,
+            animations="disabled",
+            timeout=10000,
+        )
+        etag = '"' + hashlib.sha256(screenshot).hexdigest() + '"'
+        return {"screenshot": screenshot, "etag": etag, "url": tab.page.url}
+
     def _render(self, url, quality=70, new_tab=False):
         tab = self._get_or_create_tab(url, True) if new_tab else self._get_or_create_tab(url)
         current_url = tab.page.url
         if not current_url or current_url == "about:blank" or (
             url != tab.url and url != current_url
         ):
-            tab.page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            tab.navigating = True
+            try:
+                tab.page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            finally:
+                tab.navigating = False
         tab.page.wait_for_timeout(1500)
         tab.title = tab.page.title()
         tab.touch()
@@ -544,8 +582,12 @@ class BrowserEngine:
             locator.fill(text)
         should_submit = metadata.get("search") or metadata.get("inForm")
         if should_submit:
-            tab.page.keyboard.press("Enter")
-            tab.page.wait_for_load_state("domcontentloaded", timeout=10000)
+            tab.navigating = True
+            try:
+                tab.page.keyboard.press("Enter")
+                tab.page.wait_for_load_state("domcontentloaded", timeout=10000)
+            finally:
+                tab.navigating = False
         tab.page.wait_for_timeout(500)
         tab.title = tab.page.title()
         tab.touch()
@@ -565,13 +607,21 @@ class BrowserEngine:
 
     def _back(self, url):
         tab = self._get_or_create_tab(url)
-        tab.page.go_back(wait_until="domcontentloaded", timeout=10000)
+        tab.navigating = True
+        try:
+            tab.page.go_back(wait_until="domcontentloaded", timeout=10000)
+        finally:
+            tab.navigating = False
         tab.touch()
         return {"url": tab.page.url}
 
     def _forward(self, url):
         tab = self._get_or_create_tab(url)
-        tab.page.go_forward(wait_until="domcontentloaded", timeout=10000)
+        tab.navigating = True
+        try:
+            tab.page.go_forward(wait_until="domcontentloaded", timeout=10000)
+        finally:
+            tab.navigating = False
         tab.touch()
         return {"url": tab.page.url}
 
