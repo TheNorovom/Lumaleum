@@ -10,6 +10,7 @@ All Playwright objects are owned by one worker thread.
 """
 
 import hashlib
+import os
 import queue
 import threading
 import time
@@ -86,6 +87,10 @@ class BrowserError(Exception):
     pass
 
 
+def _is_timeout(error):
+    return error.__class__.__name__ == "TimeoutError"
+
+
 def _is_target_closed(error):
     return (
         error.__class__.__name__ == "TargetClosedError"
@@ -114,15 +119,21 @@ class Tab:
 
 
 class BrowserEngine:
-    def __init__(self, max_tabs=MAX_TABS):
+    def __init__(self, max_tabs=MAX_TABS, headless=None):
         self._playwright = None
         self._browser = None
         self._context = None
         self._tabs = {}
         self._max_tabs = max_tabs
+        if headless is None:
+            headless = os.environ.get("LUMALEUM_HEADLESS", "1").strip().lower() not in (
+                "0", "false", "no", "off"
+            )
+        self._headless = headless
         self._initialized = False
         self._last_request_at = time.time()
         self._popup_handler = None
+        self._force_new_tab = False
         self._queue = queue.Queue()
         self._worker = None
         self._worker_lock = threading.Lock()
@@ -208,7 +219,7 @@ class BrowserEngine:
         self._playwright = sync_playwright().start()
         self._context = self._playwright.webkit.launch_persistent_context(
             user_data_dir=str(BROWSER_PROFILE_PATH),
-            headless=True,
+            headless=self._headless,
             viewport={"width": VIEWPORT_WIDTH, "height": VIEWPORT_HEIGHT},
             user_agent=MOBILE_USER_AGENT,
             device_scale_factor=DEVICE_SCALE_FACTOR,
@@ -254,21 +265,40 @@ class BrowserEngine:
         self._browser = None
         self._playwright = None
         self._popup_handler = None
+        self._force_new_tab = False
         self._initialized = False
 
     def _restart_browser(self):
         self._shutdown_playwright()
         self._ensure_initialized()
 
+    def _discard_operation_tab(self, args):
+        url = args[0] if args else None
+        tab_ids = []
+        for tab_id, tab in list(self._tabs.items()):
+            try:
+                current_url = tab.page.url
+            except Exception:
+                current_url = None
+            if url is None or tab.url == url or current_url == url:
+                tab_ids.append(tab_id)
+        if not tab_ids and self._tabs:
+            tab_ids = [max(self._tabs.values(), key=lambda t: t.last_active).id]
+        for tab_id in tab_ids:
+            self._close_tab(tab_id)
+        self._force_new_tab = True
+
     def _execute_operation(self, operation, *args):
-        try:
-            self._ensure_initialized()
-            return getattr(self, "_" + operation)(*args)
-        except Exception as exc:
-            if not _is_target_closed(exc):
-                raise
-            self._restart_browser()
-            return getattr(self, "_" + operation)(*args)
+        for attempt in range(2):
+            try:
+                self._ensure_initialized()
+                return getattr(self, "_" + operation)(*args)
+            except Exception as exc:
+                if attempt or not (_is_timeout(exc) or _is_target_closed(exc)):
+                    raise
+                self._discard_operation_tab(args)
+                if _is_target_closed(exc):
+                    self._restart_browser()
 
     def _create_context(self):
         return self._context
@@ -285,7 +315,7 @@ class BrowserEngine:
 
     def _get_or_create_tab(self, url, new_tab=False):
         self._unload_expired()
-        if not new_tab:
+        if not new_tab and not self._force_new_tab:
             for tab in self._tabs.values():
                 if tab.is_expired():
                     continue
@@ -308,6 +338,7 @@ class BrowserEngine:
             if self._popup_handler is not None:
                 context.on("page", self._popup_handler)
         tab = Tab(hashlib.sha1(url.encode()).hexdigest()[:16], url, page)
+        self._force_new_tab = False
         self._tabs[tab.id] = tab
         return tab
 
@@ -577,9 +608,11 @@ _engine = None
 _engine_lock = threading.Lock()
 
 
-def get_engine():
+def get_engine(headless=None):
     global _engine
     with _engine_lock:
         if _engine is None:
-            _engine = BrowserEngine()
+            _engine = BrowserEngine(headless=headless)
+        elif headless is not None and not _engine._initialized:
+            _engine._headless = headless
         return _engine

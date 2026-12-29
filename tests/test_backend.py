@@ -44,6 +44,18 @@ class TokenTests(unittest.TestCase):
                 self.assertFalse(path.exists())
 
 
+class ServerCliTests(unittest.TestCase):
+    def test_headful_flag_is_available(self):
+        import inspect
+        with mock.patch.dict(os.environ, {}, clear=True):
+            parser = backend_server.build_arg_parser()
+            self.assertFalse(parser.parse_args([]).headful)
+            args = parser.parse_args(["--headful"])
+            self.assertTrue(args.headful)
+            self.assertEqual(args.port, 8081)
+        self.assertIn("get_engine(headless=False)", inspect.getsource(backend_server.main))
+
+
 class BackendServerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -182,6 +194,17 @@ class BrowserEngineTests(unittest.TestCase):
         self.assertEqual(VIEWPORT_WIDTH, 390)
         self.assertEqual(VIEWPORT_HEIGHT, 844)
         self.assertEqual(DEVICE_SCALE_FACTOR, 1)
+
+    def test_headless_mode_supports_cli_and_environment(self):
+        import inspect
+        from browser_engine import BrowserEngine
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertTrue(BrowserEngine()._headless)
+        with mock.patch.dict(os.environ, {"LUMALEUM_HEADLESS": "0"}, clear=True):
+            self.assertFalse(BrowserEngine()._headless)
+        self.assertFalse(BrowserEngine(headless=False)._headless)
+        source = inspect.getsource(BrowserEngine._ensure_initialized)
+        self.assertIn("headless=self._headless", source)
 
     def test_tab_ttl_is_5_minutes(self):
         from browser_engine import PAGE_TTL
@@ -431,12 +454,16 @@ class BrowserEngineWorkerTests(unittest.TestCase):
 
 class BrowserEngineReconnectTests(unittest.TestCase):
     def test_target_closed_error_restarts_browser_and_retries(self):
-        from browser_engine import BrowserEngine
+        from browser_engine import BrowserEngine, Tab
 
         class TargetClosedError(Exception):
             pass
 
         engine = BrowserEngine()
+        page = mock.Mock()
+        page.url = "https://example.com"
+        tab = Tab("tab", "https://example.com", page)
+        engine._tabs[tab.id] = tab
         calls = []
 
         def ensure_initialized():
@@ -458,6 +485,40 @@ class BrowserEngineReconnectTests(unittest.TestCase):
         self.assertEqual(result, {"ok": True})
         self.assertEqual(calls.count("restart"), 1)
         self.assertEqual(calls.count("render"), 2)
+        page.close.assert_called_once_with()
+
+
+class BrowserEngineRecoveryTests(unittest.TestCase):
+    def test_timeout_closes_stuck_tab_and_retries(self):
+        from browser_engine import BrowserEngine, Tab
+        engine = BrowserEngine()
+        page = mock.Mock()
+        page.url = "https://example.com/"
+        tab = Tab("tab", "https://example.com/", page)
+        engine._tabs[tab.id] = tab
+        context = mock.Mock()
+        context.new_page.return_value = mock.Mock()
+        engine._context = context
+        engine._ensure_initialized = mock.Mock()
+        engine._restart_browser = mock.Mock()
+        calls = []
+
+        def render(url, quality):
+            calls.append(url)
+            if len(calls) == 1:
+                raise TimeoutError("screenshot timeout")
+            replacement = engine._get_or_create_tab(url)
+            self.assertIsNot(replacement, tab)
+            return {"ok": True}
+
+        engine._render = render
+        result = engine._execute_operation("render", "https://example.com/", 70)
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn(tab.id, engine._tabs)
+        page.close.assert_called_once_with()
+        context.new_page.assert_called_once_with()
+        engine._restart_browser.assert_not_called()
 
 
 class BrowserEngineTapTests(unittest.TestCase):

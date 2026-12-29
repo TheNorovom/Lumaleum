@@ -221,18 +221,27 @@ def resolve_token(cli_token, env_token=None):
     return token, "generated"
 
 
-def main():
+def build_arg_parser():
     parser = argparse.ArgumentParser(description="Lumaleum cloud browser backend")
     parser.add_argument("--host", default=os.environ.get("LUMALEUM_HOST", "0.0.0.0"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("LUMALEUM_PORT", "8081")))
     parser.add_argument("--token", default=os.environ.get("LUMALEUM_TOKEN", ""))
-    args = parser.parse_args()
+    parser.add_argument("--headful", action="store_true", help="Run WebKit with a visible window")
+    return parser
+
+
+def main():
+    args = build_arg_parser().parse_args()
     token, source = resolve_token(args.token)
     if source in ("file", "generated"):
         print("Token file: {0}".format(TOKEN_PATH))
         print("Token: {0}".format(token))
     elif source == "env":
         print("Using token from LUMALEUM_TOKEN")
+    if args.headful:
+        get_engine(headless=False)
+    else:
+        get_engine()
     server = BackendServer((args.host, args.port), token)
     print("Listening on http://{0}:{1}".format(args.host, args.port))
     try:

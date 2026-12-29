@@ -153,6 +153,9 @@ export LUMALEUM_TOKEN='длинный-случайный-токен'
 python3 server.py --host 0.0.0.0 --port 8081
 ```
 
+Для одноразового видимого режима WebKit на ПК используйте `python3 server.py --headful`
+или `LUMALEUM_HEADLESS=0 python3 server.py`. По умолчанию сервер остаётся в фоновом режиме.
+
 Если токен не задан, он автоматически генерируется и сохраняется
 в `~/.config/lumaleum/token.txt` (права `0600`).
 
