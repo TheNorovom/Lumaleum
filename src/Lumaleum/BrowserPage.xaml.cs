@@ -47,6 +47,8 @@ namespace Lumaleum
             NativeWebView.Visibility = _useHtmlSnapshotMode ? Visibility.Visible : Visibility.Collapsed;
             PageScroll.Visibility = _useHtmlSnapshotMode ? Visibility.Collapsed : Visibility.Visible;
             ScrollControls.Visibility = _useHtmlSnapshotMode ? Visibility.Collapsed : Visibility.Visible;
+            TapOverlay.Visibility = _useHtmlSnapshotMode ? Visibility.Collapsed : Visibility.Visible;
+            TapOverlay.IsHitTestVisible = false;
         }
 
         protected override async void OnNavigatedTo(NavigationEventArgs e)
@@ -401,7 +403,8 @@ namespace Lumaleum
                     result = await _api.ClickElementAsync(
                         _currentTab.Url,
                         message.ContainsKey("selector") ? message.GetNamedValue("selector").GetString() : string.Empty,
-                        message.ContainsKey("text") ? message.GetNamedValue("text").GetString() : string.Empty);
+                        message.ContainsKey("text") ? message.GetNamedValue("text").GetString() : string.Empty,
+                        message.ContainsKey("idx") ? message.GetNamedValue("idx").GetString() : string.Empty);
                 }
                 else
                 {
@@ -439,8 +442,17 @@ namespace Lumaleum
             {
                 _currentTab.Url = result.Url;
                 _currentTab.LastVisited = DateTime.Now;
+                if (!string.IsNullOrEmpty(result.Title)) _currentTab.Title = result.Title;
             }
-            await RenderPageAsync(result.Url);
+            if (!string.IsNullOrEmpty(result.Html))
+            {
+                NativeWebView.NavigateToString(result.Html);
+                StatusText.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                await RenderPageAsync(result.Url);
+            }
             UpdateMainPageAddress();
         }
 

@@ -251,12 +251,13 @@ namespace Lumaleum.Services
         }
 
         public async Task<NavigationResult> ClickElementAsync(
-            string url, string selector, string text)
+            string url, string selector, string text, string idx = "")
         {
             var payload = new Windows.Data.Json.JsonObject();
             payload.SetNamedValue("url", Windows.Data.Json.JsonValue.CreateStringValue(url));
             payload.SetNamedValue("selector", Windows.Data.Json.JsonValue.CreateStringValue(selector ?? string.Empty));
             payload.SetNamedValue("text", Windows.Data.Json.JsonValue.CreateStringValue(text ?? string.Empty));
+            payload.SetNamedValue("idx", Windows.Data.Json.JsonValue.CreateStringValue(idx ?? string.Empty));
             return await PostNavigationAsync("/api/click", payload);
         }
 
@@ -272,7 +273,9 @@ namespace Lumaleum.Services
                 return new NavigationResult
                 {
                     Action = obj.ContainsKey("action") ? obj.GetNamedValue("action").GetString() : string.Empty,
-                    Url = obj.ContainsKey("url") ? obj.GetNamedValue("url").GetString() : string.Empty
+                    Url = obj.ContainsKey("url") ? obj.GetNamedValue("url").GetString() : string.Empty,
+                    Html = obj.ContainsKey("html") ? obj.GetNamedValue("html").GetString() : string.Empty,
+                    Title = obj.ContainsKey("title") ? obj.GetNamedValue("title").GetString() : string.Empty
                 };
             }
         }
@@ -372,6 +375,8 @@ namespace Lumaleum.Services
     {
         public string Action { get; set; }
         public string Url { get; set; }
+        public string Html { get; set; }
+        public string Title { get; set; }
     }
 
     public sealed class ScrollResult

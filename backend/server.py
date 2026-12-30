@@ -14,6 +14,7 @@ import hmac
 import json
 import os
 import secrets
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
@@ -132,9 +133,14 @@ class RequestHandler(BaseHTTPRequestHandler):
             else:
                 self._send_json(404, {"error": "not found"})
         except BrowserError as exc:
+            traceback.print_exc()
             self._send_json(502, {"error": str(exc)})
         except (ValueError, KeyError) as exc:
+            traceback.print_exc()
             self._send_json(400, {"error": str(exc)})
+        except Exception as exc:
+            traceback.print_exc()
+            self._send_json(502, {"error": str(exc)})
 
     def do_POST(self):
         parsed = urlparse(self.path)
@@ -154,9 +160,14 @@ class RequestHandler(BaseHTTPRequestHandler):
             else:
                 self._send_json(404, {"error": "not found"})
         except BrowserError as exc:
+            traceback.print_exc()
             self._send_json(502, {"error": str(exc)})
         except (ValueError, KeyError) as exc:
+            traceback.print_exc()
             self._send_json(400, {"error": str(exc)})
+        except Exception as exc:
+            traceback.print_exc()
+            self._send_json(502, {"error": str(exc)})
 
     def _handle_render(self, query):
         url = query.get("url", [""])[0]
@@ -264,11 +275,20 @@ class RequestHandler(BaseHTTPRequestHandler):
         if not url:
             self._send_json(400, {"error": "missing url"})
             return
-        result = get_engine().click_element(
-            url,
-            payload.get("selector", ""),
-            payload.get("text", ""),
-        )
+        idx = payload.get("idx", "")
+        if idx:
+            result = get_engine().click_element(
+                url,
+                payload.get("selector", ""),
+                payload.get("text", ""),
+                idx,
+            )
+        else:
+            result = get_engine().click_element(
+                url,
+                payload.get("selector", ""),
+                payload.get("text", ""),
+            )
         self._send_json(200, result)
 
     def _handle_scroll(self, query):
@@ -332,6 +352,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 headers["Content-Disposition"] = f'attachment; filename="{file_name}"'
             self._send_binary(200, data, content_type, headers)
         except Exception as exc:
+            traceback.print_exc()
             self._send_json(502, {"error": str(exc)})
 
 

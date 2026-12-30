@@ -35,6 +35,12 @@
       </Grid>
     </ScrollViewer>
 
+    <Grid x:Name="TapOverlay"
+          Grid.Row="0"
+          Background="Transparent"
+          Visibility="Collapsed"
+          IsHitTestVisible="False" />
+
     <StackPanel x:Name="ScrollControls"
                 Grid.Row="0"
                 Orientation="Vertical"

@@ -241,6 +241,37 @@ class BackendServerTests(unittest.TestCase):
                 "https://example.com/", "#go", "Go"
             )
 
+    def test_click_idx_is_forwarded(self):
+        with mock.patch.object(backend_server, "get_engine") as mock_engine:
+            mock_engine.return_value.click_element.return_value = {
+                "action": "clicked", "url": "https://example.com/", "html": "<html></html>"
+            }
+            with self._post(
+                "/api/click?token=" + self.token,
+                {
+                    "url": "https://example.com/",
+                    "selector": "button",
+                    "text": "Go",
+                    "idx": "7",
+                },
+            ) as response:
+                self.assertEqual(response.status, 200)
+            mock_engine.return_value.click_element.assert_called_once_with(
+                "https://example.com/", "button", "Go", "7"
+            )
+
+    def test_click_error_logs_traceback_and_returns_502(self):
+        with mock.patch.object(backend_server, "get_engine") as mock_engine:
+            mock_engine.return_value.click_element.side_effect = backend_server.BrowserError("boom")
+            with mock.patch.object(backend_server.traceback, "print_exc") as print_exc:
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    self._post(
+                        "/api/click?token=" + self.token,
+                        {"url": "https://example.com/", "selector": "button", "text": "Go"},
+                    )
+                self.assertEqual(ctx.exception.code, 502)
+                print_exc.assert_called_once_with()
+
     def test_back_and_forward_endpoints_return_current_url(self):
         with mock.patch.object(backend_server, "get_engine") as mock_engine:
             mock_engine.return_value.back.return_value = {"url": "https://example.com/previous"}
@@ -367,6 +398,13 @@ class BrowserEngineTests(unittest.TestCase):
             "flex-direction",
             "window.external.notify",
             "width=device-width",
+            "data-lumaleum-idx",
+            "pointer-events",
+            "user-select",
+            "-ms-user-select",
+            "readonly",
+            "disabled",
+            "focusNearbyInput",
         ):
             self.assertIn(value, source)
 
@@ -706,6 +744,56 @@ class BrowserEngineTapTests(unittest.TestCase):
         result = engine._tap("https://example.com", 10, 20)
         self.assertEqual(result, {"action": "clicked"})
         page.evaluate.assert_called_once()
+
+
+class BrowserEngineInteractionTests(unittest.TestCase):
+    def test_click_spa_error_returns_url_and_cached_html(self):
+        from browser_engine import BrowserEngine, Tab
+        engine = BrowserEngine()
+        page = mock.Mock()
+        page.url = "https://example.com/login"
+        page.evaluate.side_effect = Exception("Execution context was destroyed")
+        tab = Tab("tab", "https://example.com/", page)
+        tab.html_snapshot = "<html>cached</html>"
+        engine._get_or_create_tab = mock.Mock(return_value=tab)
+        result = engine._click_element(
+            "https://example.com/login", '[data-lumaleum-idx="1"]', "Login", "1"
+        )
+        self.assertEqual(result["action"], "clicked")
+        self.assertEqual(result["url"], "https://example.com/login")
+        self.assertEqual(result["html"], "<html>cached</html>")
+
+    def test_click_uses_mouse_fallback(self):
+        from browser_engine import BrowserEngine, Tab
+        engine = BrowserEngine()
+        page = mock.Mock()
+        page.url = "https://example.com/"
+        page.title.return_value = "Example"
+        page.evaluate.side_effect = [
+            {"action": "mouse", "x": 10, "y": 20},
+            "<html>updated</html>",
+        ]
+        tab = Tab("tab", "https://example.com/", page)
+        engine._get_or_create_tab = mock.Mock(return_value=tab)
+        result = engine._click_element("https://example.com/", "button", "Go")
+        page.mouse.click.assert_called_once_with(10, 20)
+        self.assertEqual(result["action"], "clicked")
+        self.assertEqual(result["html"], "<html>updated</html>")
+
+    def test_submit_form_spa_error_returns_current_snapshot(self):
+        from browser_engine import BrowserEngine, Tab
+        engine = BrowserEngine()
+        page = mock.Mock()
+        page.url = "https://example.com/"
+        page.evaluate.side_effect = Exception("Execution context was destroyed")
+        tab = Tab("tab", "https://example.com/", page)
+        tab.html_snapshot = "<html>cached</html>"
+        engine._get_or_create_tab = mock.Mock(return_value=tab)
+        result = engine._submit_form(
+            "https://example.com/", "https://example.com/login", "POST", []
+        )
+        self.assertEqual(result["url"], "https://example.com/")
+        self.assertEqual(result["html"], "<html>cached</html>")
 
 
 class BrowserEngineHtmlSnapshotTests(unittest.TestCase):

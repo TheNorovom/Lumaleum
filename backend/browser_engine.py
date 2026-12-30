@@ -61,10 +61,46 @@ HTML_BRIDGE_SCRIPT = r"""
             fields: fieldsFor(form)
         });
     }
+    var editableSelector = 'input[type="text"], input[type="search"], input[type="email"], ' +
+        'input[type="password"], input[type="tel"], input[type="url"], input[type="number"], ' +
+        'input:not([type]), textarea';
     function selectorFor(element) {
+        if (element.hasAttribute('data-lumaleum-idx')) {
+            return '[data-lumaleum-idx="' + element.getAttribute('data-lumaleum-idx') + '"]';
+        }
         if (element.id) return '#' + element.id;
         if (element.name) return element.tagName.toLowerCase() + '[name="' + element.name + '"]';
         return element.tagName.toLowerCase();
+    }
+    function focusNearbyInput(element) {
+        var form = element;
+        while (form && form.tagName && form.tagName.toLowerCase() !== 'form') {
+            form = form.parentNode;
+        }
+        var input = form && form.querySelector ? form.querySelector(editableSelector) : null;
+        if (!input) {
+            var container = element;
+            while (container && container !== document) {
+                if (container.querySelector) {
+                    input = container.querySelector(editableSelector);
+                    if (input) break;
+                }
+                container = container.parentNode;
+            }
+        }
+        if (input && input.focus) {
+            input.focus();
+            return true;
+        }
+        return false;
+    }
+    function isEditable(element) {
+        if (!element.tagName) return false;
+        var tag = element.tagName.toLowerCase();
+        if (tag === 'textarea') return true;
+        if (tag !== 'input') return false;
+        var type = (element.getAttribute('type') || 'text').toLowerCase();
+        return ['text', 'search', 'email', 'password', 'tel', 'url', 'number'].indexOf(type) !== -1;
     }
     document.addEventListener('submit', function (event) {
         var form = event.target;
@@ -83,6 +119,10 @@ HTML_BRIDGE_SCRIPT = r"""
                     notifyForm(element.form);
                     return;
                 }
+                if (isEditable(element)) {
+                    element.focus();
+                    return;
+                }
                 if (tag === 'button' || tag === 'input' ||
                     element.getAttribute('role') === 'button' || element.hasAttribute('onclick')) {
                     event.preventDefault();
@@ -90,8 +130,13 @@ HTML_BRIDGE_SCRIPT = r"""
                         type: 'click',
                         url: location.href,
                         selector: selectorFor(element),
+                        idx: element.getAttribute('data-lumaleum-idx') || '',
                         text: element.innerText || element.value || ''
                     });
+                    return;
+                }
+                if (focusNearbyInput(element)) {
+                    event.preventDefault();
                     return;
                 }
             }
@@ -132,14 +177,52 @@ HTML_SNAPSHOT_SCRIPT = r"""([bridgeSource]) => {
         var current = parseFloat(element.style.getPropertyValue(property)) || 0;
         element.style.setProperty(property, (current + amount) + 'px');
     }
+    var nextInteractiveIndex = 0;
+    var marked = root.querySelectorAll('[data-lumaleum-idx]');
+    for (var m = 0; m < marked.length; m++) {
+        var markedIndex = parseInt(marked[m].getAttribute('data-lumaleum-idx'), 10);
+        if (!isNaN(markedIndex) && markedIndex >= nextInteractiveIndex) {
+            nextInteractiveIndex = markedIndex + 1;
+        }
+    }
+    var editableTypes = ['text', 'search', 'email', 'password', 'tel', 'url', 'number'];
     for (var i = 0; i < sourceNodes.length; i++) {
         var source = sourceNodes[i];
         var target = targetNodes[i];
-        if (!source || !target || !target.style) continue;
+        if (!source || !target) continue;
+        var sourceTag = source.tagName ? source.tagName.toLowerCase() : '';
+        var sourceType = (source.getAttribute('type') || 'text').toLowerCase();
+        var isInteractive = sourceTag === 'button' || sourceTag === 'a' ||
+            (source.getAttribute('role') || '').toLowerCase() === 'button' ||
+            (sourceTag === 'input' && (sourceType === 'submit' || sourceType === 'button'));
+        if (isInteractive) {
+            var interactiveIndex = source.getAttribute('data-lumaleum-idx');
+            if (!interactiveIndex) {
+                interactiveIndex = String(nextInteractiveIndex++);
+                source.setAttribute('data-lumaleum-idx', interactiveIndex);
+            }
+            target.setAttribute('data-lumaleum-idx', interactiveIndex);
+        }
+        if (!target.style) continue;
         var computed = window.getComputedStyle(source);
+        var isEditableField = sourceTag === 'textarea' ||
+            (sourceTag === 'input' && editableTypes.indexOf(sourceType) !== -1);
+        if (isEditableField && computed.display !== 'none' && computed.visibility !== 'hidden') {
+            source.removeAttribute('readonly');
+            source.removeAttribute('disabled');
+            target.removeAttribute('readonly');
+            target.removeAttribute('disabled');
+            target.style.setProperty('pointer-events', 'auto', 'important');
+            target.style.setProperty('user-select', 'text', 'important');
+            target.style.setProperty('-ms-user-select', 'text', 'important');
+        }
         for (var j = 0; j < styleProps.length; j++) {
             var value = computed.getPropertyValue(styleProps[j]);
             if (value) target.style.setProperty(styleProps[j], value);
+        }
+        if (isEditableField && computed.display !== 'none' && computed.visibility !== 'hidden') {
+            target.style.setProperty('position', 'relative');
+            target.style.setProperty('z-index', '10');
         }
         var background = computed.getPropertyValue('background-image');
         if (background) target.style.setProperty('background-image', cssProxyUrls(background));
@@ -279,6 +362,16 @@ def _is_execution_context_destroyed(error):
     return "execution context was destroyed" in str(error).lower()
 
 
+def _is_recoverable_navigation_error(error):
+    message = str(error).lower()
+    return (
+        _is_execution_context_destroyed(error)
+        or _is_timeout(error)
+        or "navigation" in message
+        or "detached" in message
+    )
+
+
 class Tab:
     def __init__(self, tab_id, url, page):
         self.id = tab_id
@@ -287,6 +380,7 @@ class Tab:
         self.created_at = time.time()
         self.last_active = time.time()
         self.title = ""
+        self.html_snapshot = ""
         self.navigating = False
 
     def touch(self):
@@ -552,7 +646,9 @@ class BrowserEngine:
     def submit_form(self, url, action, method, fields):
         return self._submit(self._execute_operation, "submit_form", url, action, method, fields)
 
-    def click_element(self, url, selector, text=""):
+    def click_element(self, url, selector, text="", idx=""):
+        if idx:
+            return self._submit(self._execute_operation, "click_element", url, selector, text, idx)
         return self._submit(self._execute_operation, "click_element", url, selector, text)
 
     def poll_frame(self, url):
@@ -588,7 +684,44 @@ class BrowserEngine:
         tab.title = tab.page.title()
         tab.touch()
         html = tab.page.evaluate(HTML_SNAPSHOT_SCRIPT, [HTML_BRIDGE_SCRIPT])
+        tab.html_snapshot = html
         return {"html": html, "title": tab.title, "url": tab.page.url}
+
+    def _safe_snapshot_result(self, tab, action):
+        result = {
+            "action": action,
+            "url": tab.url,
+            "html": tab.html_snapshot,
+            "title": tab.title,
+        }
+        try:
+            result["url"] = tab.page.url
+        except Exception:
+            pass
+        try:
+            result["html"] = tab.page.evaluate(HTML_SNAPSHOT_SCRIPT, [HTML_BRIDGE_SCRIPT])
+            result["title"] = tab.page.title()
+            if not isinstance(result["html"], str):
+                result["html"] = tab.html_snapshot or ""
+            if not isinstance(result["title"], str):
+                result["title"] = tab.title or ""
+            tab.html_snapshot = result["html"]
+            tab.title = result["title"]
+        except Exception:
+            pass
+        return result
+
+    def _wait_for_navigation_settle(self, tab, milliseconds):
+        try:
+            tab.page.wait_for_load_state("domcontentloaded", timeout=10000)
+        except Exception as exc:
+            if _is_target_closed(exc) or not _is_recoverable_navigation_error(exc):
+                raise
+        try:
+            tab.page.wait_for_timeout(milliseconds)
+        except Exception as exc:
+            if _is_target_closed(exc) or not _is_recoverable_navigation_error(exc):
+                raise
 
     def _submit_form(self, url, action, method, fields):
         tab = self._get_or_create_tab(url)
@@ -597,14 +730,22 @@ class BrowserEngine:
         if isinstance(fields, dict):
             pairs = list(fields.items())
         else:
-            pairs = [(item.get("name", ""), item.get("value", "")) for item in (fields or [])]
+            pairs = [
+                (item.get("name", ""), item.get("value", ""))
+                if isinstance(item, dict) else (item[0], item[1])
+                for item in (fields or [])
+            ]
         field_items = [{"name": name, "value": value} for name, value in pairs]
         tab.navigating = True
         try:
-            if method.upper() == "GET":
+            if (method or "GET").upper() == "GET":
                 query = urlencode(pairs)
                 target = action_url + (("&" if "?" in action_url else "?") + query if query else "")
-                tab.page.goto(target, wait_until="domcontentloaded", timeout=30000)
+                try:
+                    tab.page.goto(target, wait_until="domcontentloaded", timeout=30000)
+                except Exception as exc:
+                    if _is_target_closed(exc) or not _is_recoverable_navigation_error(exc):
+                        raise
             else:
                 try:
                     tab.page.evaluate(
@@ -627,52 +768,64 @@ class BrowserEngine:
                         [action_url, field_items],
                     )
                 except Exception as exc:
-                    if not _is_execution_context_destroyed(exc):
+                    if _is_target_closed(exc) or not _is_recoverable_navigation_error(exc):
                         raise
-                try:
-                    tab.page.wait_for_timeout(1000)
-                except Exception as exc:
-                    if not _is_execution_context_destroyed(exc):
-                        raise
+            self._wait_for_navigation_settle(tab, 1000)
         finally:
             tab.navigating = False
-        tab.page.wait_for_timeout(500)
-        tab.title = tab.page.title()
+        self._wait_for_navigation_settle(tab, 500)
         tab.touch()
-        return {"action": "navigate", "url": tab.page.url}
+        return self._safe_snapshot_result(tab, "navigate")
 
-    def _click_element(self, url, selector, text=""):
+    def _click_element(self, url, selector, text="", idx=""):
         tab = self._get_or_create_tab(url)
         try:
             result = tab.page.evaluate(
-                """([selector, text]) => {
+                """([selector, text, idx]) => {
                     var element = null;
-                    try { element = document.querySelector(selector); } catch (e) {}
+                    if (idx) {
+                        try { element = document.querySelector('[data-lumaleum-idx="' + idx + '"]'); } catch (e) {}
+                    }
+                    if (!element && selector) {
+                        try { element = document.querySelector(selector); } catch (e) {}
+                    }
                     if (!element && text) {
-                        var candidates = document.querySelectorAll('button, [role="button"], input[type="button"], input[type="submit"]');
+                        var candidates = document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]');
                         for (var i = 0; i < candidates.length; i++) {
                             var value = candidates[i].innerText || candidates[i].value || '';
                             if (value.indexOf(text) !== -1) { element = candidates[i]; break; }
                         }
                     }
                     if (!element) return {action: 'error'};
-                    element.click();
-                    return {action: 'clicked'};
+                    try {
+                        element.click();
+                        return {action: 'clicked'};
+                    } catch (e) {
+                        var rect = element.getBoundingClientRect();
+                        return {action: 'mouse', x: rect.left + rect.width / 2, y: rect.top + rect.height / 2};
+                    }
                 }""",
-                [selector, text],
+                [selector, text, idx],
             )
         except Exception as exc:
-            if not _is_execution_context_destroyed(exc):
+            if _is_target_closed(exc) or not _is_recoverable_navigation_error(exc):
                 raise
             result = {"action": "clicked"}
-        try:
-            tab.page.wait_for_timeout(500)
-        except Exception as exc:
-            if not _is_execution_context_destroyed(exc):
-                raise
+        if not isinstance(result, dict):
+            result = {"action": "clicked"}
+        if result.get("action") == "mouse":
+            try:
+                tab.page.mouse.click(result["x"], result["y"])
+                result["action"] = "clicked"
+            except Exception as exc:
+                if _is_target_closed(exc) or not _is_recoverable_navigation_error(exc):
+                    raise
+        self._wait_for_navigation_settle(tab, 500)
         tab.touch()
-        result["url"] = tab.page.url
-        return result
+        return self._safe_snapshot_result(tab, result.get("action", "clicked"))
+
+    def _click(self, url, selector, text="", idx=""):
+        return self._click_element(url, selector, text, idx)
 
     def _poll_frame(self, url):
         candidates = []
